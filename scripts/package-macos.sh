@@ -3,7 +3,7 @@
 #   frostpane-vX.Y.Z-macos-universal.dmg and .zip
 # Usage: package-macos.sh [VERSION]   (default: workspace version)
 # Env: SKIP_BUILD=1 reuses target/<triple>/release/frostpane for both slices.
-# Needs macOS: lipo, codesign, hdiutil, ditto.
+# Needs macOS: lipo, codesign, hdiutil, ditto, xattr, osascript.
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -51,5 +51,23 @@ dmg="$stage/dmg"
 mkdir -p "$dmg"
 cp -R "$app" "$dmg/"
 ln -s /Applications "$dmg/Applications"
-hdiutil create -volname "Frostpane" -srcfolder "$dmg" -ov -format UDZO "$dist/$name.dmg"
+# The mounted volume and the .dmg file show the app icon. Finder wants
+# .VolumeIcon.icns plus the "has custom icon" flag on the volume root, and the
+# flag only sticks on the mounted volume, so the image is built writable and
+# compressed afterwards.
+cp packaging/macos/Frostpane.icns "$dmg/.VolumeIcon.icns"
+mnt="$stage/mnt"
+mkdir -p "$mnt"
+trap 'hdiutil detach "$mnt" -force -quiet 2>/dev/null || true; rm -rf "${stage:?}"' EXIT
+hdiutil create -volname "Frostpane" -srcfolder "$dmg" -ov -format UDRW "$stage/rw.dmg"
+hdiutil attach "$stage/rw.dmg" -nobrowse -noautoopen -mountpoint "$mnt"
+/usr/bin/xattr -wx com.apple.FinderInfo \
+  "0000000000000000040000000000000000000000000000000000000000000000" "$mnt"
+hdiutil detach "$mnt" || { sleep 2; hdiutil detach "$mnt" -force; }
+hdiutil convert "$stage/rw.dmg" -format UDZO -ov -o "$dist/$name.dmg"
+# The file's own icon is in its resource fork: it shows here and on copies
+# made by Finder, and a download drops it. Never fatal.
+osascript -l JavaScript -e 'ObjC.import("AppKit"); function run(a) {
+  return $.NSWorkspace.sharedWorkspace.setIconForFileOptions($.NSImage.alloc.initWithContentsOfFile(a[0]), a[1], 0) }' \
+  "$root/packaging/macos/Frostpane.icns" "$dist/$name.dmg" >/dev/null || true
 echo "built $dist/$name.dmg and $dist/$name.zip"

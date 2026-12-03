@@ -268,6 +268,11 @@ pub trait Shell {
     /// Puts the material behind every open card. Called after the cards
     /// were shown, with each glass pane on screen.
     fn card_glass(&self, _panes: &[CardGlass]) {}
+    /// Keeps this app's window titled `window` with its top-left corner at
+    /// the pixel (`left`, `top`), even over the menu bar. macOS moves an
+    /// ordinary window out from under it, and the tray pointer has to circle
+    /// an icon that is in it. Called after the cards were shown.
+    fn hold_card(&self, _window: &str, _left: i32, _top: i32) {}
     /// Opens `https:` and `ms-settings:` links; everything else is ignored.
     fn open_url(&self, url: &str);
     /// Run value present and not disabled in Windows.
@@ -284,7 +289,7 @@ pub trait Shell {
     /// (core-app 2.6 `IconOnTaskbar`). Defaults to true when unknown.
     fn tray_icon_promoted(&self) -> bool;
     /// `rect` when it lies inside the `Shell_TrayWnd` rect, else `None`
-    /// (core-app 2.6 `IconSpot`).
+    /// (core-app 2.6 `IconSpot`). macOS: where the menu bar shows the icon.
     fn tray_icon_spot(&self, rect: fp_core::geom::PixelRect) -> Option<fp_core::geom::PixelRect>;
     /// Nation-level latitude of the user's region, if known.
     fn region_latitude(&self) -> Option<f64>;

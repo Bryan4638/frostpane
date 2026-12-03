@@ -7,6 +7,7 @@
 //! macOS 26 has `NSGlassEffectView` (Liquid Glass); older systems get an
 //! `NSVisualEffectView` that blurs what is behind the window.
 
+use crate::logic::FRONT_LEVEL;
 use fp_platform::CardGlass;
 use objc2::rc::Retained;
 use objc2::runtime::AnyClass;
@@ -62,6 +63,21 @@ pub fn apply(mtm: MainThreadMarker, panes: &mut Vec<Pane>, want: &[CardGlass]) {
             p.opacity = w.opacity;
             p.view.setAlphaValue(w.opacity);
         }
+    }
+}
+
+/// `Shell::hold_card`: the window titled `title` with its top-left corner at
+/// the Cocoa point `top_left`. AppKit pushes a window below the main menu
+/// level down under the menu bar, so the card is lifted first.
+pub fn hold(mtm: MainThreadMarker, title: &str, top_left: (f64, f64)) {
+    let Some(w) = window(mtm, title) else { return };
+    if (w.level() as i64) < FRONT_LEVEL {
+        w.setLevel(FRONT_LEVEL as isize);
+    }
+    let f = w.frame();
+    let at = NSPoint::new(top_left.0, top_left.1);
+    if (f.origin.x - at.x).abs() > 0.5 || (f.origin.y + f.size.height - at.y).abs() > 0.5 {
+        w.setFrameTopLeftPoint(at);
     }
 }
 

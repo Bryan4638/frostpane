@@ -341,6 +341,12 @@ impl Cards {
         &self.panes
     }
 
+    /// The tray pointer while it shows: its window title and where its
+    /// top-left corner belongs (global points, Y up), for `Shell::hold_card`.
+    pub fn pointer_hold(&self) -> Option<(String, Vec2)> {
+        self.pointer.as_ref().map(|c| (card_title("pointer"), c.plan.top_left))
+    }
+
     /// Any card window open (the host keeps repainting while true).
     pub fn any_open(&self) -> bool {
         self.dress.is_some()

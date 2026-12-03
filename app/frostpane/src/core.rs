@@ -224,9 +224,9 @@ fn login_result<O: Os + ?Sized>(os: &O, shell: &mut Shell, on: bool, ok: bool) {
 }
 
 /// Tray pointer decision (core-app 2.6/2.7): the pointer opens only when the
-/// icon rect lies inside the taskbar window; the result is true only when it
-/// opened and Windows has the icon promoted (otherwise the overflow warning
-/// must show).
+/// icon rect lies inside the taskbar window, on the spot the platform gives
+/// for it; the result is true only when it opened and Windows has the icon
+/// promoted (otherwise the overflow warning must show).
 fn tray_pointer<O: Os + ?Sized>(os: &O, rect: Option<[f64; 4]>, open: impl FnOnce([f64; 4]) -> bool) -> bool {
     let promoted = os.tray_icon_promoted();
     let Some(rect) = rect else { return false };
@@ -236,10 +236,8 @@ fn tray_pointer<O: Os + ?Sized>(os: &O, rect: Option<[f64; 4]>, open: impl FnOnc
         (rect[0] + rect[2]).round() as i32,
         (rect[1] + rect[3]).round() as i32,
     );
-    if os.tray_icon_spot(px).is_none() {
-        return false;
-    }
-    open(rect) && promoted
+    let Some(spot) = os.tray_icon_spot(px) else { return false };
+    open([spot.left, spot.top, spot.width(), spot.height()].map(f64::from)) && promoted
 }
 
 /// Re-reads the OS login state on window activation while the blocked note
@@ -1587,7 +1585,17 @@ impl Core {
         for a in self.cards.show(&ctx, self.lang) {
             self.apply_card(a);
         }
+        self.hold_pointer();
         self.dress_cards();
+    }
+
+    /// The tray pointer circles an icon in the menu bar, where macOS does
+    /// not leave a window by itself.
+    fn hold_pointer(&self) {
+        if let Some((window, top_left)) = self.cards.pointer_hold() {
+            let (x, y) = self.layout.to_pixels(top_left);
+            Os::hold_card(&*self.platform, &window, x.round() as i32, y.round() as i32);
+        }
     }
 
     /// Hand the glass panes of the open cards and of the main window (its
@@ -2190,6 +2198,8 @@ mod tests {
     struct TrayOs {
         promoted: bool,
         bar: PixelRect,
+        /// How far below the reported rect the icon really shows.
+        down: i32,
     }
 
     impl Os for TrayOs {
@@ -2212,6 +2222,7 @@ mod tests {
         }
         fn tray_icon_spot(&self, r: PixelRect) -> Option<PixelRect> {
             crate::core::tests::spot(r, self.bar)
+                .map(|s| PixelRect::new(s.left, s.top + self.down, s.right, s.bottom + self.down))
         }
         fn region_latitude(&self) -> Option<f64> {
             None
@@ -2245,7 +2256,7 @@ mod tests {
         let outside = Some([1800.0, 500.0, 24.0, 24.0]);
         // Not promoted, rect on the taskbar: pointer opens, result false (warning).
         let mut opened = 0;
-        let os = TrayOs { promoted: false, bar };
+        let os = TrayOs { promoted: false, bar, down: 0 };
         let shown = tray_pointer(&os, inside, |_| {
             opened += 1;
             true
@@ -2253,13 +2264,16 @@ mod tests {
         assert_eq!(opened, 1);
         assert!(!shown);
         // Rect outside the taskbar (overflow flyout): no pointer, false.
-        let os = TrayOs { promoted: true, bar };
+        let os = TrayOs { promoted: true, bar, down: 0 };
         assert!(!tray_pointer(&os, outside, |_| panic!("must not open")));
         // Unknown rect: false.
         assert!(!tray_pointer(&os, None, |_| panic!("must not open")));
         // Promoted and inside: true; a pointer that fails to open is false.
         assert!(tray_pointer(&os, inside, |_| true));
         assert!(!tray_pointer(&os, inside, |_| false));
+        // It opens on the spot the platform gives for the icon.
+        let os = TrayOs { promoted: true, bar, down: 30 };
+        assert!(tray_pointer(&os, inside, |r| r == [1800.0, 1078.0, 24.0, 24.0]));
     }
 
     fn login_shell() -> Shell {

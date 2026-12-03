@@ -471,6 +471,27 @@ pub fn lang_code(tag: &str) -> Option<String> {
     (head.len() == 2 && head.chars().all(|c| c.is_ascii_alphabetic())).then(|| head.to_ascii_lowercase())
 }
 
+/// The status item's frame as the icon's spot on screen. Since macOS 26
+/// another process draws the menu bar and the item's own window sits right
+/// above the screen, so a frame outside every screen is moved down onto the
+/// top edge (the menu bar) of the screen below it. `None` for an empty frame.
+pub fn tray_spot(rect: PixelRect, monitors: &[MonitorInfo]) -> Option<PixelRect> {
+    if rect.is_empty() {
+        return None;
+    }
+    let (cx, cy) = (f64::from(rect.left + rect.right) / 2.0, f64::from(rect.top + rect.bottom) / 2.0);
+    if monitors.iter().any(|m| m.pixels.contains(cx, cy)) {
+        return Some(rect);
+    }
+    let under = |m: &&MonitorInfo| f64::from(m.pixels.left) <= cx && cx < f64::from(m.pixels.right);
+    let near = |m: &&MonitorInfo| (f64::from(m.pixels.top) - cy).abs();
+    let Some(m) = monitors.iter().filter(under).min_by(|a, b| near(a).total_cmp(&near(b))) else {
+        return Some(rect);
+    };
+    let top = m.pixels.top;
+    Some(PixelRect::new(rect.left, top, rect.right, top + rect.height()))
+}
+
 /// `https:` links and System Settings panes; everything else is ignored.
 pub fn url_allowed(url: &str) -> bool {
     let l = url.trim().to_ascii_lowercase();
@@ -813,6 +834,36 @@ mod tests {
         assert_eq!(system_event("AppleInterfaceThemeChangedNotification"), Some(SystemEvent::ThemeChanged));
         assert_eq!(system_event("NSProcessInfoPowerStateDidChangeNotification"), Some(SystemEvent::PowerChanged));
         assert_eq!(system_event("other"), None);
+    }
+
+    #[test]
+    fn tray_spot_is_in_the_menu_bar() {
+        let screen = |left: i32, top: i32, primary: bool| MonitorInfo {
+            id: String::new(),
+            name: String::new(),
+            pixels: PixelRect::new(left, top, left + 1920, top + 1080),
+            work: PixelRect::new(left, top + 30, left + 1920, top + 1080),
+            scale: 1.0,
+            primary,
+        };
+        let one = [screen(0, 0, true)];
+        // Up to macOS 15 the frame is the icon's place in the menu bar.
+        let shown = PixelRect::new(849, 0, 887, 24);
+        assert_eq!(tray_spot(shown, &one), Some(shown));
+        // macOS 26: the item's window is right above the screen.
+        let above = PixelRect::new(849, -30, 887, 0);
+        assert_eq!(tray_spot(above, &one), Some(PixelRect::new(849, 0, 887, 30)));
+        // The screen under the frame, and of two stacked ones the nearer.
+        let two = [screen(0, 0, true), screen(1920, -200, false), screen(1920, 880, false)];
+        assert_eq!(
+            tray_spot(PixelRect::new(2000, -230, 2038, -200), &two),
+            Some(PixelRect::new(2000, -200, 2038, -170))
+        );
+        // No screen below it, or no frame at all.
+        let aside = PixelRect::new(-500, -30, -462, 0);
+        assert_eq!(tray_spot(aside, &one), Some(aside));
+        assert_eq!(tray_spot(above, &[]), Some(above));
+        assert_eq!(tray_spot(PixelRect::new(849, -30, 849, 0), &one), None);
     }
 
     #[test]

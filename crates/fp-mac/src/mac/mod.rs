@@ -275,6 +275,9 @@ impl Shell for Mac {
     fn card_glass(&self, panes: &[fp_platform::CardGlass]) {
         glass::apply(self.mtm, &mut self.glass.borrow_mut(), panes);
     }
+    fn hold_card(&self, window: &str, left: i32, top: i32) {
+        glass::hold(self.mtm, window, screens::space().px_cocoa(left, top));
+    }
     fn open_url(&self, url: &str) {
         shell::open_url(url);
     }
@@ -299,9 +302,10 @@ impl Shell for Mac {
     fn tray_icon_promoted(&self) -> bool {
         true
     }
-    /// `TrayIcon::rect` is the status item's own frame.
+    /// `TrayIcon::rect` is the frame of the status item's own window, which
+    /// is not always where the icon shows ([`logic::tray_spot`]).
     fn tray_icon_spot(&self, rect: PixelRect) -> Option<PixelRect> {
-        (!rect.is_empty()).then_some(rect)
+        logic::tray_spot(rect, &self.monitors())
     }
     fn region_latitude(&self) -> Option<f64> {
         None
