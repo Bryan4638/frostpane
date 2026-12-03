@@ -106,6 +106,8 @@ struct Loop {
     pixels: PixelRect,
     scale: f64,
     present: Present,
+    /// Frame cap of this monitor ([`plan::frame_rate`]).
+    frame_time: Duration,
 }
 
 impl Loop {
@@ -215,8 +217,13 @@ fn present(
     }
 }
 
-/// The frame loop of one monitor (desktop-native 3.8): 60 fps cap on top of
-/// Fifo vsync, dt clamp, main panel then above panel.
+/// An above panel whose passes did not change is presented once in this many
+/// frames.
+const ABOVE_HOLD: u32 = 3;
+
+/// The frame loop of one monitor (desktop-native 3.8): the frame cap (60 fps,
+/// or the monitor's refresh rate divided down to about that) on top of Fifo
+/// vsync, dt clamp, main panel then above panel.
 fn render_loop<B: OverlayBackend>(sh: Arc<Loop>, gpu: Arc<Gpu>, gate: Arc<RwLock<()>>) {
     B::raise_priority();
     let swap = sh.swap;
@@ -224,18 +231,27 @@ fn render_loop<B: OverlayBackend>(sh: Arc<Loop>, gpu: Arc<Gpu>, gate: Arc<RwLock
     let mut slots = Slots::new(&gpu);
     let mut timer = FrameTimer::new();
     let epoch = Instant::now();
-    let frame_time = Duration::from_secs_f64(1.0 / 60.0);
+    let frame_time = sh.frame_time;
     let mut next = epoch;
     let (mut main_list, mut above_list) = (DrawList::default(), DrawList::default());
+    // What the above panel shows now: its target and the list presented last.
+    let mut above_shown: Option<(*const Target, DrawList)> = None;
+    let mut above_held = 0;
+    // Above frames presented and held back since the last stats line.
+    let mut above_count = (0u32, 0u32);
     let mut paused = false;
     let stats_on = log::log_enabled!(log::Level::Debug);
     let mut stats = plan::FrameStats::new(0.0);
     while !sh.stop.load(Ordering::Relaxed) {
         {
-            let run = lock(&sh.run);
+            let mut run = lock(&sh.run);
             if !*run {
                 paused = true;
-                drop(sh.wake.wait_timeout(run, Duration::from_millis(100)).unwrap_or_else(PoisonError::into_inner));
+                // No wake-ups while hidden: `set_run` and `shutdown` change
+                // their flag under this lock, so neither notify is missed.
+                while !*run && !sh.stop.load(Ordering::Relaxed) {
+                    run = sh.wake.wait(run).unwrap_or_else(PoisonError::into_inner);
+                }
                 continue;
             }
         }
@@ -273,22 +289,45 @@ fn render_loop<B: OverlayBackend>(sh: Arc<Loop>, gpu: Arc<Gpu>, gate: Arc<RwLock
         if let Some((target, job)) = work.above {
             // The above panel has the main panel's size (3.3).
             let list = (job == Job::Draw).then_some(&above_list);
-            present(&gpu, &gate, &mut slots, &target, swap, pres, list);
+            // Unchanged passes only move with the scene time (the drifts'
+            // slow twinkle): presenting a full-screen layer for that every
+            // `ABOVE_HOLD` frames is enough.
+            let same = list
+                .zip(above_shown.as_ref())
+                .is_some_and(|(l, (t, shown))| std::ptr::eq(*t, Arc::as_ptr(&target)) && l.passes == shown.passes);
+            if same && above_held + 1 < ABOVE_HOLD {
+                above_held += 1;
+                above_count.1 += 1;
+            } else {
+                above_held = 0;
+                above_count.0 += 1;
+                let drawn = present(&gpu, &gate, &mut slots, &target, swap, pres, list) && list.is_some();
+                // A clear or a skipped frame leaves nothing to compare with.
+                // The lists trade places: no copy of the pass data.
+                let mut old = above_shown.take().map(|(_, l)| l).unwrap_or_default();
+                if drawn {
+                    std::mem::swap(&mut old, &mut above_list);
+                    above_shown = Some((Arc::as_ptr(&target), old));
+                }
+            }
         }
         if stats_on {
             let done = epoch.elapsed().as_secs_f64();
             stats.frame(time, prepared - time, done - prepared, frame_time.as_secs_f64());
             if let Some(r) = stats.report(done) {
                 log::debug!(
-                    "overlay frames: {} ({:.1} fps), gap avg {:.2} ms max {:.2} ms, {} late; prepare {:.3} ms, present {:.3} ms",
+                    "overlay frames: {} ({:.1} fps), gap avg {:.2} ms max {:.2} ms, {} late; prepare {:.3} ms, present {:.3} ms; above {} presented, {} held",
                     r.frames,
                     r.fps,
                     r.gap_avg_ms,
                     r.gap_max_ms,
                     r.late,
                     r.prepare_ms,
-                    r.present_ms
+                    r.present_ms,
+                    above_count.0,
+                    above_count.1
                 );
+                above_count = (0, 0);
             }
         }
     }
@@ -544,6 +583,8 @@ impl<B: OverlayBackend> State<B> {
     /// Stops every thread and destroys every window (UI thread).
     fn shutdown(&mut self) {
         for s in &self.screens {
+            // Under the lock a paused loop waits with (see `render_loop`).
+            let _run = lock(&s.shared.run);
             s.shared.stop.store(true, Ordering::Relaxed);
             s.shared.wake.notify_all();
         }
@@ -566,6 +607,34 @@ impl<B: OverlayBackend> State<B> {
             main.destroy();
         }
     }
+}
+
+/// The adapter every panel renders on: `WGPU_POWER_PREF` when set, else the
+/// GPU that drives the first panel's display, else the backend's preference.
+fn pick_adapter<B: OverlayBackend>(
+    backend: &B,
+    instance: &wgpu::Instance,
+    surface: &wgpu::Surface<'_>,
+    pixels: PixelRect,
+) -> Result<wgpu::Adapter, String> {
+    let env = wgpu::PowerPreference::from_env();
+    if env.is_none()
+        && let Some(name) = backend.display_gpu(pixels)
+    {
+        let found = pollster::block_on(instance.enumerate_adapters(B::BACKENDS))
+            .into_iter()
+            .find(|a| a.get_info().name == name && a.is_surface_supported(surface));
+        if let Some(a) = found {
+            return Ok(a);
+        }
+        log::debug!("overlay: no adapter named {name:?} for the display");
+    }
+    pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+        power_preference: env.unwrap_or(B::POWER),
+        compatible_surface: Some(surface),
+        ..Default::default()
+    }))
+    .map_err(|e| format!("no adapter: {e}"))
 }
 
 /// All overlay panels. Create, use and drop on the UI thread.
@@ -592,12 +661,9 @@ impl<B: OverlayBackend> Host<B> {
         }
         let first = pending.first().ok_or("no overlay panel could be created")?;
         let first_target = first.2.target();
-        let device = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            compatible_surface: Some(&first_target.surface),
-            ..Default::default()
-        }))
-        .map_err(|e| format!("no adapter: {e}"))
-        .and_then(|adapter| {
+        let device = pick_adapter(&backend, &instance, &first_target.surface, first.1).and_then(|adapter| {
+            let info = adapter.get_info();
+            log::info!("overlay adapter: {} ({:?}, {:?})", info.name, info.device_type, info.backend);
             let caps = first_target.surface.get_capabilities(&adapter);
             let present = Present { alpha: backend.alpha_mode(&caps), mode: backend.present_mode(&caps) };
             pollster::block_on(adapter.request_device(&crate::gpu::device_descriptor(&adapter)))
@@ -642,6 +708,7 @@ impl<B: OverlayBackend> Host<B> {
                 pixels,
                 scale: info.scale,
                 present,
+                frame_time: Duration::from_secs_f64(1.0 / plan::frame_rate(backend.refresh_hz(pixels))),
             });
             let thread = spawn_loop::<B>(shared.clone(), gpu.clone(), gate.clone());
             main.show(true);

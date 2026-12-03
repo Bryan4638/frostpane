@@ -2,11 +2,14 @@
 //! threads and Quartz conversions use (porting design 2.4).
 
 use crate::logic::{self, CocoaRect, RawScreen, Space};
-use objc2::MainThreadMarker;
+use fp_core::geom::PixelRect;
 use objc2::rc::Retained;
+use objc2::{MainThreadMarker, msg_send};
 use objc2_app_kit::NSScreen;
-use objc2_core_graphics::{CGDisplayModelNumber, CGDisplaySerialNumber, CGDisplayVendorNumber};
-use objc2_foundation::{NSNumber, NSRect, ns_string};
+use objc2_core_graphics::{
+    CGDirectDisplayCopyCurrentMetalDevice, CGDisplayModelNumber, CGDisplaySerialNumber, CGDisplayVendorNumber,
+};
+use objc2_foundation::{NSNumber, NSRect, NSString, ns_string};
 use std::sync::{Mutex, PoisonError};
 
 /// Last space read on the main thread; `None` before the first read.
@@ -36,6 +39,21 @@ pub fn key(s: &NSScreen) -> String {
 /// `NSScreen.screens`, primary first.
 pub fn all(mtm: MainThreadMarker) -> Vec<Retained<NSScreen>> {
     NSScreen::screens(mtm).iter().collect()
+}
+
+/// The screen whose frame is the monitor rect `pixels`, else the primary one.
+pub fn at(mtm: MainThreadMarker, pixels: PixelRect) -> Option<Retained<NSScreen>> {
+    let list = all(mtm);
+    let sp = read(mtm).1;
+    list.iter().find(|s| sp.rect_px(rect(s.frame())) == pixels).or(list.first()).cloned()
+}
+
+/// `MTLDevice.name` of the GPU that drives a screen (wgpu's adapter name).
+pub fn gpu_name(s: &NSScreen) -> Option<String> {
+    let dev = CGDirectDisplayCopyCurrentMetalDevice(display_id(s)?)?;
+    // SAFETY: `name` is a required `MTLDevice` property returning an NSString.
+    let name: Retained<NSString> = unsafe { msg_send![&*dev, name] };
+    Some(name.to_string())
 }
 
 /// Every screen as plain data, and the space they define (cached).

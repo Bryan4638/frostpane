@@ -4,7 +4,8 @@
 //! Windows a hidden Win32 window of `fp-win`, elsewhere the event loop
 //! wrapper of `main`) calls [`Core::tick`], so the tracker, the
 //! world and the object windows keep running while the main window is
-//! hidden. The eframe loop calls [`Core::logic`] and [`Core::ui`].
+//! hidden. While nothing the app draws can be seen the timer slows to 10 Hz
+//! ([`Core::idle`]). The eframe loop calls [`Core::logic`] and [`Core::ui`].
 
 use crate::args::Args;
 use crate::factory;
@@ -45,6 +46,13 @@ use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, atomic::AtomicBool, atomic::Ordering};
 use std::time::{Duration, Instant};
 
+/// Driver period: about 64 Hz. The Windows USER timer rounds 10 ms up to
+/// that; an `NSTimer` keeps the period it is given, and the world skips
+/// steps closer than 12.5 ms anyway.
+pub const DRIVER_MS: u32 = if cfg!(windows) { 10 } else { 16 };
+/// Driver period while nothing the app draws can be seen ([`Core::idle`]):
+/// the tick then only watches for that to end.
+const IDLE_MS: u32 = 100;
 const KEY_UPDATE_ASKED: &str = "updateAskedAt";
 const KEY_SEEN_CHANGELOG: &str = "seenChangelog";
 /// Power state is re-read every 5 s (desktop-native 3.7).
@@ -167,6 +175,8 @@ pub struct Core {
     next_keep: f64,
     next_hover: f64,
     next_daynight: f64,
+    /// The driver runs at [`IDLE_MS`].
+    idle_paced: bool,
     cursor: Option<(i32, i32)>,
     outside: OutsideWatch,
     hot: Option<SpriteKey>,
@@ -576,6 +586,7 @@ impl Core {
             next_keep: now + KEEP_EVERY_S,
             next_hover: now,
             next_daynight: now,
+            idle_paced: false,
             cursor: None,
             outside: OutsideWatch::default(),
             hot: None,
@@ -684,6 +695,7 @@ impl Core {
         if self.open_request.swap(false, Ordering::Relaxed) {
             self.show();
         }
+        self.platform.deliver();
         self.drain_system(now);
         self.drain_hooks(now);
         if self.deadline.is_some_and(|d| Instant::now() >= d) {
@@ -731,6 +743,29 @@ impl Core {
             let action = self.wallpaper.step(&*self.platform, &dirs, &mut self.prefs, wall.local_minutes());
             tell_cycle_step(&mut self.shell, &action);
         }
+        let idle = self.idle();
+        if idle != self.idle_paced {
+            self.idle_paced = idle;
+            self.platform.pace(if idle { IDLE_MS } else { DRIVER_MS });
+        }
+    }
+
+    /// Nothing the app draws can be seen and nothing waits for input: the
+    /// session is asleep, or no overlay panel shows (no weather, or every
+    /// screen is covered by a full-screen window) while there are no sprites,
+    /// cards or main window.
+    fn idle(&self) -> bool {
+        if self.sleep.asleep() {
+            return true;
+        }
+        // With an overlay, a poll that is still owed may show a panel again.
+        let unseen = self.overlay.is_none() || (self.tracker.hidden() && !self.force_poll);
+        unseen
+            && self.out.sprites.is_empty()
+            && self.layered.is_empty()
+            && !self.world.has_pending_add()
+            && !self.visible
+            && !self.cards.any_open()
     }
 
     fn drain_tray(&mut self) {

@@ -61,7 +61,7 @@ mod imp {
             Box::new(NullSprites::default())
         };
         Parts {
-            services: Rc::new(X11Platform { x, inner: Box::new(services) }),
+            services: Rc::new(X11Platform { x, inner: Box::new(services), pointer: Default::default() }),
             sprites,
             overlay: X11Overlay,
             limits: Limits {

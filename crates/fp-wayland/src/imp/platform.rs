@@ -221,6 +221,10 @@ impl<T: SystemEvents> SystemEvents for WlServices<T> {
     fn watch(&self, on: Box<dyn FnMut(SystemEvent, Option<bool>)>) -> Option<Guard> {
         self.inner.watch(on)
     }
+
+    fn deliver(&self) {
+        self.inner.deliver();
+    }
 }
 
 impl<T: Driver> Driver for WlServices<T> {

@@ -192,6 +192,10 @@ pub trait SystemEvents {
     /// `on` gets the event and, when the combined "asleep" state changed, the
     /// new value. Events stop when the guard is dropped.
     fn watch(&self, on: Box<dyn FnMut(SystemEvent, Option<bool>)>) -> Option<Guard>;
+    /// Hands events that arrived on another thread to the `watch` callback.
+    /// The app calls it on the UI thread every tick. Default: the OS already
+    /// delivers on the UI thread.
+    fn deliver(&self) {}
 }
 
 /// The UI-thread tick source (architecture section 4).
@@ -200,6 +204,9 @@ pub trait Driver {
     /// dropped. `None`: no OS timer here; the app's event loop must call the
     /// tick itself.
     fn start(&self, every_ms: u32, tick: Box<dyn FnMut()>) -> Option<Guard>;
+    /// Changes the period of the running timer (the app slows its tick while
+    /// nothing it draws can be seen). Default: the period stays as started.
+    fn pace(&self, _every_ms: u32) {}
 }
 
 /// Monotonic + wall clock from the OS.

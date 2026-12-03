@@ -47,8 +47,6 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-/// Driver period; the USER timer gives about 64 Hz.
-const DRIVER_MS: u32 = 10;
 /// A start within this long after boot counts as "at login" (core-app 2.1).
 const LOGIN_UPTIME_MS: u64 = 300_000;
 /// How long a copy started by an update waits for the old one to exit.
@@ -223,7 +221,7 @@ fn main() -> eframe::Result {
                 }
             })
         };
-        let driver = services.start(DRIVER_MS, tick());
+        let driver = services.start(core::DRIVER_MS, tick());
         #[cfg(not(windows))]
         if driver.is_none() {
             *fill.borrow_mut() = Some(tick());

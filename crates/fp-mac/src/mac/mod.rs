@@ -26,7 +26,7 @@ use objc2_foundation::{NSDistributedNotificationCenter, NSNotificationCenter};
 use overlay::MacOverlay;
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 
@@ -51,6 +51,8 @@ pub struct Mac {
     dock: Cell<Option<[f64; 4]>>,
     /// Last time the cursor was over a Dock strip.
     hovered_at: Cell<Option<Instant>>,
+    /// The driver timer, for [`Driver::pace`]; its guard owns it.
+    driver: RefCell<Weak<Timer>>,
 }
 
 impl Mac {
@@ -64,6 +66,7 @@ impl Mac {
             shelves: RefCell::new(None),
             dock: Cell::new(None),
             hovered_at: Cell::new(None),
+            driver: RefCell::default(),
         }
     }
 }
@@ -233,7 +236,15 @@ impl Platform for Mac {
             }
         });
         let flag = self.space_switched.clone();
-        obs.add(&ws, "NSWorkspaceActiveSpaceDidChangeNotification", move |_| flag.set(true));
+        let sw = self.hook_tx.clone();
+        obs.add(&ws, "NSWorkspaceActiveSpaceDidChangeNotification", move |_| {
+            flag.set(true);
+            // Polls at once: leaving a full-screen Space shows the overlay
+            // again without waiting for the slow hidden cadence.
+            if let Some(tx) = sw.borrow().as_ref() {
+                let _ = tx.send(HookEvent::Foreground);
+            }
+        });
         Some(Box::new(Hooks { _obs: obs, tx: self.hook_tx.clone() }))
     }
 
@@ -343,6 +354,14 @@ impl Driver for Mac {
     /// An `NSTimer` in the common modes: it keeps ticking while a menu tracks,
     /// which winit's own loop does not.
     fn start(&self, every_ms: u32, tick: Box<dyn FnMut()>) -> Option<Guard> {
-        Some(Box::new(Timer::start(every_ms, tick)))
+        let timer = Rc::new(Timer::start(every_ms, tick));
+        *self.driver.borrow_mut() = Rc::downgrade(&timer);
+        Some(Box::new(timer))
+    }
+
+    fn pace(&self, every_ms: u32) {
+        if let Some(t) = self.driver.borrow().upgrade() {
+            t.pace(every_ms);
+        }
     }
 }

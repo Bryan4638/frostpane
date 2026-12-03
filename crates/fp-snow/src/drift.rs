@@ -337,6 +337,13 @@ impl Drift {
 
     /// New width; returns the area cut off (0 when growing).
     pub fn resize(&mut self, width: f64, keep_left: bool) -> f64 {
+        if width == self.width {
+            // Every poll follows every window: an unchanged width keeps the
+            // bed and the capacity (`rebuild` is a pure function of it).
+            self.visible.fill(true);
+            self.refresh_top();
+            return 0.0;
+        }
         let n = columns_for(width);
         let old = self.count();
         let mut cut = 0.0;

@@ -37,6 +37,20 @@ pub trait PanelWindow {
 pub trait OverlayBackend: Clone + 'static {
     /// wgpu backends the panels' surfaces need.
     const BACKENDS: wgpu::Backends;
+    /// Adapter preference when [`OverlayBackend::display_gpu`] names none
+    /// (`WGPU_POWER_PREF` overrides it). Default: the API's first adapter.
+    const POWER: wgpu::PowerPreference = wgpu::PowerPreference::None;
+    /// Name of the GPU that drives the display under `pixels`, as wgpu's
+    /// adapter info spells it. The host renders on that adapter: a frame
+    /// drawn on another GPU is copied across on every present.
+    fn display_gpu(&self, _pixels: PixelRect) -> Option<String> {
+        None
+    }
+    /// Refresh rate (Hz) of the display under `pixels`, when the frame cap
+    /// should follow it ([`frame_rate`]). Default: the 60 fps cap.
+    fn refresh_hz(&self, _pixels: PixelRect) -> Option<f64> {
+        None
+    }
     /// Composite alpha mode of the panels' swap chains.
     fn alpha_mode(&self, caps: &wgpu::SurfaceCapabilities) -> wgpu::CompositeAlphaMode;
     /// Present mode of the panels' swap chains. Default: Fifo (vsync),
@@ -100,6 +114,22 @@ pub fn pick_nonblocking(modes: &[wgpu::PresentMode]) -> wgpu::PresentMode {
     [P::Mailbox, P::Immediate].into_iter().find(|m| modes.contains(m)).unwrap_or(P::Fifo)
 }
 
+/// The overlay's frame cap without a known refresh rate (desktop-native 3.8).
+pub const FRAME_RATE: f64 = 60.0;
+
+/// Frame cap for a display refreshing at `refresh_hz`: the refresh rate
+/// divided by a whole number, as close to [`FRAME_RATE`] as that gets
+/// without dropping below 45 fps (144 Hz -> 48, 120 -> 60, 75 -> 75,
+/// 165 -> 55). Under Fifo a cap that does not divide the refresh rate
+/// alternates between frame lengths, which shows as judder.
+pub fn frame_rate(refresh_hz: Option<f64>) -> f64 {
+    let Some(hz) = refresh_hz.filter(|h| h.is_finite() && *h >= 30.0 && *h <= 1000.0) else {
+        return FRAME_RATE;
+    };
+    let n = (hz / FRAME_RATE - 1e-6).ceil().max(1.0);
+    if n > 1.0 && hz / n < 45.0 { hz / (n - 1.0) } else { hz / n }
+}
+
 /// Visual scale that stretches the DIP-sized swap chain over the monitor's
 /// pixels (desktop-native 3.2 `SetTransform`).
 pub fn visual_scale(pixels: PixelRect, swap: (u32, u32)) -> (f32, f32) {
@@ -148,6 +178,25 @@ mod tests {
         let s = visual_scale(PixelRect::new(0, 0, 3840, 2160), (2560, 1440));
         assert!((s.0 - 1.5).abs() < 1e-6 && (s.1 - 1.5).abs() < 1e-6);
         assert_eq!(visual_scale(PixelRect::new(0, 0, 0, 0), (0, 0)), (1.0, 1.0));
+    }
+
+    #[test]
+    fn frame_rate_divides_the_refresh_rate() {
+        let near = |a: f64, b: f64| (a - b).abs() < 1e-6;
+        assert!(near(frame_rate(None), 60.0));
+        assert!(near(frame_rate(Some(60.0)), 60.0));
+        assert!(near(frame_rate(Some(59.94)), 59.94));
+        assert!(near(frame_rate(Some(120.0)), 60.0));
+        assert!(near(frame_rate(Some(144.0)), 48.0));
+        assert!(near(frame_rate(Some(165.0)), 55.0));
+        assert!(near(frame_rate(Some(240.0)), 60.0));
+        // Dividing would drop below 45 fps: one step faster instead.
+        assert!(near(frame_rate(Some(75.0)), 75.0));
+        assert!(near(frame_rate(Some(85.0)), 85.0));
+        assert!(near(frame_rate(Some(50.0)), 50.0));
+        for bad in [0.0, -60.0, 12.0, f64::NAN, f64::INFINITY] {
+            assert!(near(frame_rate(Some(bad)), 60.0), "{bad}");
+        }
     }
 
     #[test]

@@ -43,6 +43,9 @@ const SPACE_HOLD: f64 = 1.5;
 const FAST: f64 = 1.0 / 60.0;
 const CALM: f64 = 0.2;
 const CALM_SAVING: f64 = 0.5;
+/// Calm cadence while every screen is hidden (covered by a full-screen
+/// window): nothing is drawn, the poll only watches for the cover leaving.
+const CALM_HIDDEN: f64 = 0.5;
 const ALERT_HOLD: f64 = 0.5;
 const MOVE_HOLD: f64 = 1.0;
 const RUN_THRESHOLD: f64 = 0.9;
@@ -235,6 +238,8 @@ pub struct Tracker {
     alphas: BTreeMap<i64, f64>,
     moves: BTreeMap<i64, PixelRect>,
     dragging: bool,
+    /// The last poll found every screen hidden.
+    hidden: bool,
     polled_at: f64,
     moved_at: f64,
     space_changed_at: f64,
@@ -249,6 +254,7 @@ impl Default for Tracker {
             alphas: BTreeMap::new(),
             moves: BTreeMap::new(),
             dragging: false,
+            hidden: false,
             polled_at: 0.0,
             moved_at: -10.0,
             space_changed_at: -10.0,
@@ -288,6 +294,8 @@ impl Tracker {
             FAST
         } else if saving {
             CALM_SAVING
+        } else if self.hidden {
+            CALM_HIDDEN
         } else {
             CALM
         }
@@ -338,8 +346,14 @@ impl Tracker {
         self.moves = moves;
 
         let to_other_space = now - self.space_changed_at < SPACE_HOLD;
-        let screens = input.screens.iter().map(|f| snap_screen(*f, &windows, &input)).collect();
+        let screens: Vec<ScreenSnap> = input.screens.iter().map(|f| snap_screen(*f, &windows, &input)).collect();
+        self.hidden = !screens.is_empty() && screens.iter().all(|s| !s.shown);
         PollResult { screens, interval, to_other_space }
+    }
+
+    /// The last poll found every screen covered by a full-screen window.
+    pub fn hidden(&self) -> bool {
+        self.hidden
     }
 
     /// Ids from the last listing (for the cloak count and hook filtering).
@@ -976,6 +990,12 @@ mod tests {
         let r = run(&mut t, 1.0, &l, vec![listed(1, PixelRect::new(-1, -1, 1001, 801))], &[]);
         assert!(!r.screens[0].shown);
         assert!(!r.screens[0].ground);
+        // Every screen hidden: the slow cadence, until a hook raises an alert.
+        assert!(!t.due(1.0 + CALM, false, false));
+        assert!(t.due(1.0 + CALM_HIDDEN, false, false));
+        assert!(t.due(1.0 + CALM, true, false), "a forced poll is always due");
+        t.on_event(HookEvent::Foreground, 1.2);
+        assert!(t.due(1.2 + FAST, false, false));
         let r = run(
             &mut t,
             2.0,
@@ -985,6 +1005,7 @@ mod tests {
         );
         assert!(r.screens[0].shown && !r.screens[0].ground);
         assert!(r.screens[0].surfaces.is_empty());
+        assert!(t.due(2.0 + CALM, false, false), "shown: the calm cadence");
         let mut tm = listed(1, PixelRect::new(0, 0, 1000, 800));
         tm.layer = 1;
         let r = run(&mut t, 3.0, &l, vec![tm], &[PixelRect::new(0, 760, 1000, 800)]);

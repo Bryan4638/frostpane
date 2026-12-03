@@ -18,8 +18,15 @@ use objc2_core_graphics::{
     CGBitmapInfo, CGColorRenderingIntent, CGColorSpace, CGDataProvider, CGImage, CGImageAlphaInfo, kCGColorSpaceSRGB,
 };
 use objc2_quartz_core::{CALayer, CATransaction};
+use std::cell::RefCell;
 use std::collections::HashMap;
+use std::time::{Duration, Instant};
 use tiny_skia::Pixmap;
+
+/// How long the windows in front of a sprite are reused by the hover test.
+/// With the cursor on a sprite the test runs every tick, and each listing is
+/// a round trip to the window server.
+const ABOVE_FOR: Duration = Duration::from_millis(100);
 
 struct Sprite {
     window: Retained<NSPanel>,
@@ -34,13 +41,15 @@ pub struct MacSprites {
     mtm: MainThreadMarker,
     wins: HashMap<isize, Sprite>,
     srgb: Option<CFRetained<CGColorSpace>>,
+    /// The last [`winlist::above`] listing: when, for which window.
+    above: RefCell<Option<(Instant, u32, Vec<logic::RawWindow>)>>,
 }
 
 impl MacSprites {
     pub fn new(mtm: MainThreadMarker) -> Self {
         // SAFETY: reading an immutable framework constant.
         let srgb = CGColorSpace::with_name(Some(unsafe { kCGColorSpaceSRGB }));
-        Self { mtm, wins: HashMap::new(), srgb }
+        Self { mtm, wins: HashMap::new(), srgb, above: RefCell::new(None) }
     }
 
     /// Premultiplied RGBA8, the pixmap's own layout: no conversion.
@@ -203,7 +212,12 @@ impl SpriteBackend for MacSprites {
     fn covered(&self, id: WinId, cursor: (i32, i32)) -> bool {
         let Ok(n) = u32::try_from(id.0) else { return false };
         let at = screens::space().px_quartz(cursor.0, cursor.1);
-        logic::covered(&winlist::above(n), winlist::own_pid(), at)
+        let mut above = self.above.borrow_mut();
+        let list = match &mut *above {
+            Some((t, id, list)) if *id == n && t.elapsed() < ABOVE_FOR => list,
+            slot => &mut slot.insert((Instant::now(), n, winlist::above(n))).2,
+        };
+        logic::covered(list, winlist::own_pid(), at)
     }
 
     fn fullscreen(&self) -> Vec<PixelRect> {

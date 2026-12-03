@@ -5,10 +5,11 @@
 //! [`Services`] implements `Platform`, `Shell`, `SystemEvents` and `Driver`
 //! with the session parts real and the display parts (monitors, windows,
 //! cursor, hooks) empty; a display backend wraps it and delegates the
-//! session parts. The events arrive on a background thread; the UI thread
-//! must call [`Services::pump`] regularly (every tick) to deliver them to
-//! the `watch` callback. The logic in [`logic`] is platform-free and tested
-//! on every OS; the rest compiles only on Linux.
+//! session parts. The events arrive on a background thread; the app's tick
+//! hands them to the `watch` callback on the UI thread
+//! (`SystemEvents::deliver`, which is [`Services::pump`]). The logic in
+//! [`logic`] is platform-free and tested on every OS; the rest compiles only
+//! on Linux.
 
 pub mod logic;
 

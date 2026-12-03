@@ -11,10 +11,11 @@ use fp_platform::{
     Driver, Guard, Instance, Platform, PowerStatus, Services, Shell, SystemEvent, SystemEvents, WallpaperScreen,
 };
 use fp_tracker::{HookEvent, WindowInfo};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::mpsc::Sender;
+use std::time::{Duration, Instant};
 use x11rb::protocol::xproto::{ConnectionExt as _, KeyButMask, MapState};
 
 type OnEvent = Rc<RefCell<Box<dyn FnMut(SystemEvent, Option<bool>)>>>;
@@ -61,15 +62,29 @@ impl Drop for HookGuard {
     }
 }
 
+/// How long the buttons reuse the pointer the cursor read fetched: the app
+/// reads the cursor, then both buttons, in one tick, and each `QueryPointer`
+/// is a round trip to the X server.
+const POINTER_FOR: Duration = Duration::from_millis(4);
+
+/// `Xc::pointer`'s reply.
+type Pointer = Option<(i32, i32, u16, u32)>;
+
 /// The X11 services.
 pub struct X11Platform {
     pub(crate) x: &'static Xc,
     pub(crate) inner: Box<dyn Services>,
+    /// The pointer of the last cursor read.
+    pub(crate) pointer: Cell<Option<(Instant, Pointer)>>,
 }
 
 impl X11Platform {
     fn pointer_mask(&self) -> u16 {
-        self.x.pointer().map_or(0, |p| p.2)
+        let p = match self.pointer.get() {
+            Some((at, p)) if at.elapsed() < POINTER_FOR => p,
+            _ => self.x.pointer(),
+        };
+        p.map_or(0, |p| p.2)
     }
 
     /// Root child at `at`, top-down, skipping click-through windows of ours.
@@ -125,7 +140,9 @@ impl Platform for X11Platform {
     fn cursor(&self) -> Option<(i32, i32)> {
         deliver();
         self.x.drain();
-        self.x.pointer().map(|(x, y, _, _)| (x, y))
+        let p = self.x.pointer();
+        self.pointer.set(Some((Instant::now(), p)));
+        p.map(|(x, y, _, _)| (x, y))
     }
     fn left_button_down(&self) -> bool {
         self.pointer_mask() & u16::from(KeyButMask::BUTTON1) != 0
@@ -249,6 +266,12 @@ impl SystemEvents for X11Platform {
         WATCHERS.with(|w| w.borrow_mut().push((id, shared)));
         watch::ensure();
         Some(Box::new(WatchGuard { id, _inner: inner }))
+    }
+
+    /// The session events of `fp-linux`; the RandR ones go out with the
+    /// cursor read.
+    fn deliver(&self) {
+        self.inner.deliver();
     }
 }
 

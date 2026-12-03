@@ -4,7 +4,7 @@
 
 use fp_core::desktop::MonitorInfo;
 use fp_core::{Frame, PixelRect, Vec2};
-pub use fp_platform::overlay::{Seen, creation_dpi, raise_targets, visual_scale};
+pub use fp_platform::overlay::{Seen, creation_dpi, frame_rate, raise_targets, visual_scale};
 
 /// One overlay screen as the effect factory sees it.
 #[derive(Clone, Debug, PartialEq)]

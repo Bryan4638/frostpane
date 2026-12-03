@@ -4,7 +4,8 @@
 //! presentation; here wgpu `SurfaceTargetUnsafe::CompositionVisual` on our own
 //! `IDCompositionDevice`, validated by spikes/dcomp-overlay), 3.3 (second
 //! "above" panel for snow in behind-windows mode), 3.4 (z-order), 3.8 (one
-//! render thread per monitor, 60 fps cap, dt clamp, gate lock around the sim),
+//! render thread per monitor, 60 fps cap or the refresh rate divided down to
+//! about that, dt clamp, gate lock around the sim),
 //! 3.9 (shared GPU device, premultiplied blend), snow-sim 4 and
 //! other-weather 2.x rendering (WGSL ports of the five shaders), misc 5.
 //!

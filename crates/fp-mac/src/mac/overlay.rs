@@ -181,6 +181,20 @@ impl MacOverlay {
 
 impl OverlayBackend for MacOverlay {
     const BACKENDS: wgpu::Backends = wgpu::Backends::METAL;
+    /// The integrated GPU: asking for the other one keeps a dual-GPU Mac on
+    /// its discrete GPU for as long as the app runs.
+    const POWER: wgpu::PowerPreference = wgpu::PowerPreference::LowPower;
+
+    fn display_gpu(&self, pixels: PixelRect) -> Option<String> {
+        let mtm = MainThreadMarker::new()?;
+        screens::gpu_name(&*screens::at(mtm, pixels)?)
+    }
+
+    /// `maximumFramesPerSecond` is the panel's top rate (120 on ProMotion).
+    fn refresh_hz(&self, pixels: PixelRect) -> Option<f64> {
+        let mtm = MainThreadMarker::new()?;
+        Some(screens::at(mtm, pixels)?.maximumFramesPerSecond() as f64)
+    }
 
     /// wgpu's Metal backend offers `Opaque | PostMultiplied`; post-multiplied
     /// only clears `opaque`, and Core Animation composites premultiplied, which

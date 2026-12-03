@@ -22,10 +22,22 @@ pub fn is_invisible_or_minimized(window: &Window) -> bool {
 ///
 /// On Windows, an invisible window also uses up all CPU:
 /// <https://github.com/emilk/egui/issues/7776>
+///
+/// Frostpane: only a pass that follows the previous one within 50 ms sleeps
+/// (`FROSTPANE.md`, change 3). A window that repaints in a loop is held back
+/// as before; a pass that comes alone does not block the thread.
 pub fn sleep_if_invisible_or_minimized(window: Option<&Window>) {
+    use std::time::{Duration, Instant};
+    const LOOPING: Duration = Duration::from_millis(50);
+    thread_local! {
+        static LAST: core::cell::Cell<Option<Instant>> = const { core::cell::Cell::new(None) };
+    }
     if window.is_some_and(is_invisible_or_minimized) {
         profiling::scope!("minimized_sleep");
-        std::thread::sleep(core::time::Duration::from_millis(10));
+        if LAST.get().is_some_and(|t| t.elapsed() < LOOPING) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        LAST.set(Some(Instant::now()));
     }
 }
 

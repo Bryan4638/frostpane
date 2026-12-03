@@ -1,7 +1,7 @@
 # Vendored eframe 0.37.0
 
 This is eframe 0.37.0 from crates.io (MIT OR Apache-2.0, see `LICENSE-*` upstream
-at https://github.com/emilk/egui) with two changes in `src/native/`.
+at https://github.com/emilk/egui) with three changes in `src/native/`.
 
 ## 1. Painting invisible windows (`run.rs`)
 
@@ -33,5 +33,19 @@ paints transparent viewports through DirectComposition on Windows.
   through around the composition visual. Everything else still goes through
   `egui_winit::create_window`.
 
+## 3. No fixed sleep for an invisible window (`winit_integration.rs`)
+
+`sleep_if_invisible_or_minimized` slept 10 ms after every pass of an invisible
+window. Frostpane's main window is hidden most of the time (it lives in the
+tray) and the app's driver tick runs on the same thread, so every egui pass
+stopped the tick for 10 ms: once a second while idle, ten times a second while
+a card is open. The object windows (decorations, snowballs) then skipped a
+frame.
+
+Now only a pass that follows the previous one within 50 ms sleeps. A window
+that repaints in a loop (the case upstream guards against) is held back as
+before; a pass on its own does not sleep.
+
 Remove the `[patch.crates-io]` entry in the workspace `Cargo.toml` and this
-directory once an upstream release includes both fixes.
+directory once an upstream release includes the first two fixes; the third is
+Frostpane's own and must be carried along (or dropped) when that happens.

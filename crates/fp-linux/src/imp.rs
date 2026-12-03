@@ -147,8 +147,8 @@ impl Services {
         *self.screens.borrow_mut() = screens;
     }
 
-    /// Delivers queued system events to the `watch` callback. Call on the UI
-    /// thread every tick; returns how many events were delivered.
+    /// Delivers queued system events to the `watch` callback, on the UI
+    /// thread ([`SystemEvents::deliver`]); returns how many were delivered.
     pub fn pump(&self) -> usize {
         let Some(m) = self.monitor.get() else { return 0 };
         let mut n = 0;
@@ -446,10 +446,14 @@ impl SystemEvents for Services {
         *self.callback.borrow_mut() = Some(on);
         Some(Box::new(WatchGuard(self.callback.clone())))
     }
+
+    fn deliver(&self) {
+        self.pump();
+    }
 }
 
 impl Driver for Services {
-    /// No OS timer: the app's event loop calls the tick (and [`Services::pump`]).
+    /// No OS timer: the app's event loop calls the tick.
     fn start(&self, _: u32, _: Box<dyn FnMut()>) -> Option<Guard> {
         None
     }
