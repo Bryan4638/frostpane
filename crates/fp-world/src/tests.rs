@@ -161,7 +161,7 @@ fn gating_and_sprite_list() {
     r.world.command(Command::AddDecoration(Kind::RedBauble), r.now);
     r.run(0.5);
     assert!(r.world.on);
-    // a second call within 12.5 ms only reports the sprites again
+    // a second call within 8 ms only reports the sprites again
     let before = r.out.sprites.len();
     assert_eq!(before, 1);
     r.out.sprites.push(r.out.sprites[0]);
@@ -171,6 +171,35 @@ fn gating_and_sprite_list() {
     r.now -= 1.0;
     r.step(0.0);
     assert_eq!(r.out.sprites.len(), before);
+}
+
+#[test]
+fn objects_behind_moves_everything_but_decorations() {
+    use fp_core::scene::ZBand;
+    let saved = saved_with("standingSnowmen", json!([saved_stack(900.0)]));
+    let mut r = Rig::with(saved, vec![snap_with_dock()]);
+    r.world.command(Command::AddDecoration(Kind::RedBauble), r.now);
+    r.run(0.5);
+    r.world.command(Command::SendSanta, r.now);
+    r.world.command(Command::SendPlough, r.now);
+    r.run(2.0);
+    let bands = |r: &Rig, owner| r.sprites_of(owner).iter().map(|s| s.z).collect::<Vec<_>>();
+    assert_eq!(bands(&r, Owner::Ball), vec![ZBand::Front; 3]);
+    assert!(bands(&r, Owner::Character).len() >= 2, "Santa and the plough are out");
+    assert!(!r.out.sprites.iter().any(|s| s.z == ZBand::BehindWindows));
+
+    r.settings.objects_behind = true;
+    r.step(DT);
+    assert_eq!(bands(&r, Owner::Ball), vec![ZBand::BehindWindows; 3]);
+    assert!(bands(&r, Owner::Character).iter().all(|z| *z == ZBand::BehindWindows));
+    assert_eq!(bands(&r, Owner::Decoration), vec![ZBand::Desktop]);
+    // A step inside the 8 ms gate reports the same bands.
+    r.step(0.005);
+    assert_eq!(bands(&r, Owner::Ball), vec![ZBand::BehindWindows; 3]);
+
+    r.settings.objects_behind = false;
+    r.step(DT);
+    assert!(!r.out.sprites.iter().any(|s| s.z == ZBand::BehindWindows));
 }
 
 #[test]

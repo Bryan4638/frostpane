@@ -47,8 +47,8 @@ use std::sync::{Arc, atomic::AtomicBool, atomic::Ordering};
 use std::time::{Duration, Instant};
 
 /// Driver period: about 64 Hz. The Windows USER timer rounds 10 ms up to
-/// that; an `NSTimer` keeps the period it is given, and the world skips
-/// steps closer than 12.5 ms anyway.
+/// that; an `NSTimer` keeps the period it is given. The world steps on
+/// every tick that is at least half a period after the last one.
 pub const DRIVER_MS: u32 = if cfg!(windows) { 10 } else { 16 };
 /// Driver period while nothing the app draws can be seen ([`Core::idle`]):
 /// the tick then only watches for that to end.
@@ -106,6 +106,7 @@ struct Pushed {
     wind: Option<fp_core::wind::Wind>,
     keep_clear: Option<bool>,
     behind: Option<bool>,
+    dock_behind: Option<bool>,
     share: Option<f64>,
     lightning: Option<bool>,
 }
@@ -180,6 +181,8 @@ pub struct Core {
     cursor: Option<(i32, i32)>,
     outside: OutsideWatch,
     hot: Option<SpriteKey>,
+    /// A mouse button was down at the last tick.
+    pressed: bool,
     demo_at: Option<f64>,
     deadline: Option<Instant>,
     /// Last overlay statistics, kept after the overlay is dropped.
@@ -590,6 +593,7 @@ impl Core {
             cursor: None,
             outside: OutsideWatch::default(),
             hot: None,
+            pressed: false,
             demo_at: cfg.demo_cards.then_some(now + 1.0),
             deadline: crate::args::deadline(cfg.args.seconds, Instant::now()),
             last_panels: 0,
@@ -923,7 +927,8 @@ impl Core {
         (if self.saving { 0.5 } else { 1.0 }) * self.weathers.snow_strength()
     }
 
-    /// Push share, lightning, wind, keep-clear and behind-windows when they differ.
+    /// Push share, lightning, wind, keep-clear, behind-windows and the
+    /// taskbar snow's layer when they differ.
     fn push_overlay(&mut self) {
         let Some(o) = &self.overlay else { return };
         let s = &self.weathers.settings;
@@ -931,6 +936,7 @@ impl Core {
             wind: Some(s.wind),
             keep_clear: Some(s.keep_clear),
             behind: Some(s.behind_windows),
+            dock_behind: Some(s.objects_behind),
             share: Some(self.share()),
             lightning: Some(self.weathers.lightning_shown()),
         };
@@ -948,6 +954,9 @@ impl Core {
         }
         if want.behind != self.pushed.behind {
             o.set_behind_windows(s.behind_windows);
+        }
+        if want.dock_behind != self.pushed.dock_behind {
+            o.set_dock_behind(s.objects_behind);
         }
         self.pushed = want;
     }
@@ -996,6 +1005,15 @@ impl Core {
             right_down: self.platform.right_button_down(),
             hot: self.hot,
         };
+        // A press on a sprite may reorder its window (macOS orders a clicked
+        // window front): the host checks the order again.
+        let pressed = pointer.left_down || pointer.right_down;
+        if pressed != self.pressed {
+            self.pressed = pressed;
+            if self.hot.is_some() {
+                self.layered.recheck_order();
+            }
+        }
         self.world.set_paused_for_battery(self.weathers.paused_for_battery());
         // The quote deck follows the language the cards are shown in: with no
         // saved choice that is the startup language, not English.
@@ -1590,6 +1608,10 @@ impl Core {
             }
             UiAction::SetBehindWindows(on) => {
                 w.settings.behind_windows = on;
+                Changes::OTHER
+            }
+            UiAction::SetObjectsBehind(on) => {
+                w.settings.objects_behind = on;
                 Changes::OTHER
             }
             UiAction::SetKeepClear(on) => {

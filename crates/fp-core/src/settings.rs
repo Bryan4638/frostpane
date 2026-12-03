@@ -37,6 +37,9 @@ pub mod keys {
     /// Frostpane: download, verify and install new versions by itself
     /// (opt-in, default off).
     pub const AUTO_UPDATE: &str = "autoUpdate";
+    /// Frostpane: snowballs, snowmen, trees and visitors stay behind the
+    /// open windows (default off: they are topmost).
+    pub const OBJECTS_BEHIND: &str = "objectsBehind";
 }
 
 /// Strength multiplier of heavy snow.
@@ -80,6 +83,7 @@ pub struct Settings {
     pub city: Option<City>,
     pub max_placed: u32,
     pub auto_update: bool,
+    pub objects_behind: bool,
 }
 
 impl Default for Settings {
@@ -105,6 +109,7 @@ impl Default for Settings {
             city: None,
             max_placed: DEFAULT_MAX_PLACED,
             auto_update: false,
+            objects_behind: false,
         }
     }
 }
@@ -161,6 +166,7 @@ impl Settings {
                 .map(|v| v.clamp(1, 10_000) as u32)
                 .unwrap_or(DEFAULT_MAX_PLACED),
             auto_update: get_bool(m, keys::AUTO_UPDATE),
+            objects_behind: get_bool(m, keys::OBJECTS_BEHIND),
         };
         s.random_weather = get_bool(m, keys::RANDOM_WEATHER) && !s.match_weather;
         s.match_season = get_bool(m, keys::MATCH_SEASON) && !s.match_weather && !s.random_weather;
@@ -194,6 +200,7 @@ impl Settings {
             (keys::LIGHTNING, self.lightning),
             (keys::OFTEN_VISITS, self.often_visits),
             (keys::AUTO_UPDATE, self.auto_update),
+            (keys::OBJECTS_BEHIND, self.objects_behind),
         ];
         for (k, v) in bools {
             m.insert(k.into(), Value::Bool(v));
@@ -664,6 +671,17 @@ mod tests {
         let mut m = Map::new();
         Settings::default().write_into(&mut m);
         assert_eq!(m.get(keys::AUTO_UPDATE), Some(&Value::Bool(false)));
+    }
+
+    #[test]
+    fn objects_behind_is_off_by_default_and_round_trips() {
+        assert!(!Settings::default().objects_behind);
+        assert!(!Settings::from_map(&map(json!({ "objectsBehind": "yes" }))).0.objects_behind);
+        let s = Settings { objects_behind: true, ..Settings::default() };
+        let mut m = Map::new();
+        s.write_into(&mut m);
+        assert_eq!(m.get(keys::OBJECTS_BEHIND), Some(&Value::Bool(true)));
+        assert_eq!(Settings::from_map(&m).0, s);
     }
 
     #[test]

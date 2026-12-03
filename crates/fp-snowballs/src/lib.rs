@@ -961,14 +961,14 @@ impl Balls {
 
     // ---- sprites (3.7) ----
 
-    /// Window descriptions for this frame. The dragged stack comes last so
-    /// it is topmost.
+    /// Window descriptions for this frame, back to front. Within a stack the
+    /// lower ball comes first: a head's scarf and a body's arms reach over the
+    /// ball below. The dragged stack comes last so it is topmost.
     pub fn sprites(&self, out: &mut Vec<Sprite>) {
         let held = self.drag.and_then(|d| self.idx(d.id)).map(|i| self.stack(i)).unwrap_or_default();
-        let held = &held;
-        let live =
-            |first: bool| self.list.iter().enumerate().filter(move |(i, b)| !b.gone && held.contains(i) == first);
-        for (_, b) in live(false).chain(live(true)) {
+        let mut order: Vec<usize> = (0..self.list.len()).filter(|&i| !self.list[i].gone).collect();
+        order.sort_by_cached_key(|&i| (held.contains(&i), self.depth(i)));
+        for b in order.into_iter().map(|i| &self.list[i]) {
             let side = panel_size(b.drawn.decor, b.drawn.r);
             out.push(Sprite {
                 key: SpriteKey::new(Owner::Ball, b.id),

@@ -367,6 +367,15 @@ impl Shell {
         );
         self.switch_row(
             ui,
+            self.t(Key::SetObjectsBehind),
+            Some(self.t(Key::SetObjectsBehindDetail)),
+            s.objects_behind,
+            0.0,
+            false,
+            UiAction::SetObjectsBehind,
+        );
+        self.switch_row(
+            ui,
             self.t(Key::SetKeepClear),
             Some(self.t(Key::SetKeepClearDetail)),
             s.keep_clear,

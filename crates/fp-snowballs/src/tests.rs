@@ -854,6 +854,34 @@ fn sprites_describe_the_windows() {
 }
 
 #[test]
+fn sprites_stack_bottom_first() {
+    let mut s = Sim::new(vec![dock()]);
+    // Made in the order head, body, base; another ball in between.
+    let head = s.put(600.0, 300.0, 6.0, Support::Air);
+    let body = s.put(600.0, 200.0, 8.0, Support::Air);
+    let other = s.put(900.0, 49.0, 10.0, Support::Ledge(dkey()));
+    let base = s.put(600.0, 49.0, 10.0, Support::Ledge(dkey()));
+    for (id, on) in [(head, body), (body, base)] {
+        let i = s.balls.idx(id).unwrap();
+        s.balls.list[i].support = Support::Ball(on);
+    }
+    let keys = |s: &Sim| {
+        let mut out = Vec::new();
+        s.balls.sprites(&mut out);
+        out.iter().map(|sp| sp.key).collect::<Vec<_>>()
+    };
+    let key = |id| SpriteKey::new(Owner::Ball, id);
+    assert_eq!(keys(&s), vec![key(other), key(base), key(body), key(head)]);
+    // Dragging any ball of the stack keeps that order, after everything else.
+    for held in [head, body, base] {
+        s.balls.drag = Some(Drag { id: held, grab: Vec2::ZERO });
+        assert_eq!(keys(&s), vec![key(other), key(base), key(body), key(head)]);
+    }
+    s.balls.drag = Some(Drag { id: other, grab: Vec2::ZERO });
+    assert_eq!(keys(&s), vec![key(base), key(body), key(head), key(other)]);
+}
+
+#[test]
 fn revs_follow_what_must_be_repainted() {
     let mut s = Sim::new(vec![]);
     let id = s.put(500.0, 14.0, 10.0, Support::Ledge(gkey()));

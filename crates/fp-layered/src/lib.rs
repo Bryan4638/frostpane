@@ -80,7 +80,15 @@ struct Core<B: Backend> {
     last_maintain: Option<Instant>,
     last_settle: Option<Instant>,
     last_stack: Vec<WinId>,
+    /// Front-band windows as last handed to `order_front`.
+    last_front: Vec<WinId>,
+    /// Syncs that still check the order of the front band and of the desktop
+    /// stack although their lists did not change.
+    order_checks: u8,
 }
+
+/// Syncs that re-check the window order after a press or a release.
+const ORDER_CHECKS: u8 = 3;
 
 impl<B: Backend> Core<B> {
     fn new(be: B) -> Self {
@@ -93,17 +101,19 @@ impl<B: Backend> Core<B> {
             last_maintain: None,
             last_settle: None,
             last_stack: Vec::new(),
+            last_front: Vec::new(),
+            order_checks: 0,
         }
     }
 
     fn band_place(&mut self, id: WinId, band: ZBand) {
         match band {
-            ZBand::Front => self.be.place(id, Place::Topmost),
+            ZBand::Front => self.be.place_front(id),
             ZBand::UnderDock => match self.be.lowest_taskbar() {
                 Some(tb) => self.be.place(id, Place::After(tb)),
                 None => self.be.place(id, Place::Topmost),
             },
-            ZBand::Desktop => self.be.place(id, Place::NotTopmost),
+            ZBand::Desktop | ZBand::BehindWindows => self.be.place(id, Place::NotTopmost),
         }
     }
 
@@ -244,6 +254,10 @@ impl<B: Backend> Core<B> {
                 let moved = e.pos != pos || !e.shown || fresh;
                 e.pos = pos;
                 e.alpha = alpha;
+                if !e.shown && e.band == ZBand::Front {
+                    // Showing a window may put it in front of its band.
+                    self.last_front.clear();
+                }
                 e.shown = true;
                 self.be.present(e.id, pos.0, pos.1, alpha);
                 if moved && e.band == ZBand::Desktop {
@@ -256,6 +270,9 @@ impl<B: Backend> Core<B> {
             }
         }
 
+        let check = self.order_checks > 0;
+        self.order_checks = self.order_checks.saturating_sub(1);
+        self.order_front(check);
         let due = self.last_maintain.is_none_or(|t| now.saturating_duration_since(t) >= MAINTAIN_EVERY);
         if due {
             self.last_maintain = Some(now);
@@ -270,6 +287,9 @@ impl<B: Backend> Core<B> {
         // Cheap when nothing changed: `restack` compares against the last
         // stacked list, so creation, band changes, lowering and pure order
         // changes (a raised decoration moves to the end) all restack here.
+        if check {
+            self.last_stack.clear();
+        }
         self.restack();
     }
 
@@ -292,22 +312,33 @@ impl<B: Backend> Core<B> {
     }
 
     /// Ids of visible windows of one band, in sprite order.
-    fn band_ids(&self, band: ZBand, only_flat: bool) -> Vec<WinId> {
+    fn band_ids(&self, band: ZBand) -> Vec<WinId> {
         self.order
             .iter()
             .filter_map(|k| self.entries.get(k))
-            .filter(|e| e.band == band && e.shown && (!only_flat || !e.over_taskbar))
+            .filter(|e| e.band == band && e.shown)
+            .map(|e| e.id)
+            .collect()
+    }
+
+    /// Ids of the visible windows on the desktop layer (both desktop bands,
+    /// without those raised over the taskbar), in sprite order.
+    fn desktop_ids(&self) -> Vec<WinId> {
+        self.order
+            .iter()
+            .filter_map(|k| self.entries.get(k))
+            .filter(|e| matches!(e.band, ZBand::Desktop | ZBand::BehindWindows) && e.shown && !e.over_taskbar)
             .map(|e| e.id)
             .collect()
     }
 
     /// Periodic z-order upkeep.
     fn maintain(&mut self, monitors: &[(PixelRect, PixelRect)]) {
-        let front = self.band_ids(ZBand::Front, false);
+        let front = self.band_ids(ZBand::Front);
         if !front.is_empty() {
             self.be.raise_front(&front);
         }
-        for id in self.band_ids(ZBand::UnderDock, false) {
+        for id in self.band_ids(ZBand::UnderDock) {
             self.band_place(id, ZBand::UnderDock);
         }
         // Desktop: settle everyone, then a full stack check.
@@ -316,9 +347,19 @@ impl<B: Backend> Core<B> {
         self.restack();
     }
 
+    /// Hand the front band to the backend in sprite order when it changed
+    /// (a window appeared, the order changed) or `check` asks for it.
+    fn order_front(&mut self, check: bool) {
+        let ids = self.band_ids(ZBand::Front);
+        if ids.len() > 1 && (check || self.last_front != ids) {
+            self.be.order_front(&ids);
+        }
+        self.last_front = ids;
+    }
+
     /// Run the desktop stack when the candidate list changed (or was cleared).
     fn restack(&mut self) {
-        let ids = self.band_ids(ZBand::Desktop, true);
+        let ids = self.desktop_ids();
         if ids.is_empty() {
             self.last_stack.clear();
             return;
@@ -376,6 +417,8 @@ impl<B: Backend> Core<B> {
         self.last_maintain = None;
         self.last_settle = None;
         self.last_stack.clear();
+        self.last_front.clear();
+        self.order_checks = 0;
     }
 }
 
@@ -423,6 +466,9 @@ impl Backend for Injected {
     fn place(&mut self, id: WinId, p: Place) {
         self.0.place(id, p);
     }
+    fn place_front(&mut self, id: WinId) {
+        self.0.place_front(id);
+    }
     fn lowest_taskbar(&self) -> Option<WinId> {
         self.0.lowest_taskbar()
     }
@@ -437,6 +483,9 @@ impl Backend for Injected {
     }
     fn raise_front(&mut self, ids: &[WinId]) {
         self.0.raise_front(ids);
+    }
+    fn order_front(&mut self, ids: &[WinId]) {
+        self.0.order_front(ids);
     }
     fn stack_desktop(&mut self, ids: &[WinId]) {
         self.0.stack_desktop(ids);
@@ -481,16 +530,23 @@ impl LayeredHost {
         self.core.near
     }
 
+    /// A mouse button went down or up over a sprite: the OS may have ordered
+    /// its window front (macOS does on a click), so the next syncs check the
+    /// order of the front band and of the desktop stack again.
+    pub fn recheck_order(&mut self) {
+        self.core.order_checks = ORDER_CHECKS;
+    }
+
     /// Native ids of the shown `ZBand::UnderDock` windows (hosts exclude them
     /// from z-order re-raises).
     pub fn under_dock_ids(&self) -> Vec<isize> {
-        self.core.band_ids(ZBand::UnderDock, false).into_iter().map(|i| i.0).collect()
+        self.core.band_ids(ZBand::UnderDock).into_iter().map(|i| i.0).collect()
     }
 
     /// Re-raise every front window above other topmost windows (the weather
     /// overlay re-asserts itself every second; call this right after it).
     pub fn raise_front(&mut self) {
-        let ids = self.core.band_ids(ZBand::Front, false);
+        let ids = self.core.band_ids(ZBand::Front);
         if !ids.is_empty() {
             self.core.be.raise_front(&ids);
         }
@@ -542,6 +598,8 @@ mod tests {
         fail_bitmap: bool,
         /// `set_hit_mode` calls, kept out of `log`.
         hits: Vec<(isize, HitMode)>,
+        /// `order_front` calls, kept out of `log`.
+        fronts: Vec<Vec<isize>>,
     }
 
     impl Backend for Mock {
@@ -589,6 +647,9 @@ mod tests {
         }
         fn raise_front(&mut self, ids: &[WinId]) {
             self.log.push(format!("raise {:?}", ids.iter().map(|i| i.0).collect::<Vec<_>>()));
+        }
+        fn order_front(&mut self, ids: &[WinId]) {
+            self.fronts.push(ids.iter().map(|i| i.0).collect());
         }
         fn stack_desktop(&mut self, ids: &[WinId]) {
             self.log.push(format!("stack {:?}", ids.iter().map(|i| i.0).collect::<Vec<_>>()));
@@ -642,6 +703,38 @@ mod tests {
 
     fn log(core: &mut Core<Mock>) -> Vec<String> {
         std::mem::take(&mut core.be.log)
+    }
+
+    #[test]
+    fn front_band_is_ordered_like_the_sprites() {
+        let t0 = Instant::now();
+        let mut c = Core::new(Mock::default());
+        let fronts = |c: &mut Core<Mock>| std::mem::take(&mut c.be.fronts);
+        let a = sprite(1, ZBand::Front, HitMode::Alpha, 100.0, 100.0);
+        let b = sprite(2, ZBand::Front, HitMode::Alpha, 100.0, 110.0);
+        let desk = sprite(3, ZBand::Desktop, HitMode::Never, 300.0, 300.0);
+        // One front window has no order to keep. Windows: a = 1, desk = 2, b = 3.
+        run(&mut c, &[a, desk], t0);
+        assert!(fronts(&mut c).is_empty());
+        run(&mut c, &[a, desk, b], t0);
+        assert_eq!(fronts(&mut c), vec![vec![1, 3]]);
+        run(&mut c, &[a, desk, b], t0);
+        assert!(fronts(&mut c).is_empty(), "unchanged: nothing to do");
+        // A new sprite order (a dragged stack moves last).
+        run(&mut c, &[b, a], t0);
+        assert_eq!(fronts(&mut c), vec![vec![3, 1]]);
+        // A window that is shown again may have jumped to the front.
+        let hidden = Sprite { opacity: 0.0, ..b };
+        run(&mut c, &[hidden, a], t0);
+        assert!(fronts(&mut c).is_empty());
+        run(&mut c, &[b, a], t0);
+        assert_eq!(fronts(&mut c), vec![vec![3, 1]]);
+        // After a press the order is checked on the next syncs only.
+        c.order_checks = ORDER_CHECKS;
+        for _ in 0..ORDER_CHECKS + 2 {
+            run(&mut c, &[b, a], t0);
+        }
+        assert_eq!(fronts(&mut c), vec![vec![3, 1]; ORDER_CHECKS as usize]);
     }
 
     #[test]
@@ -767,7 +860,7 @@ mod tests {
         let s =
             [sprite(1, ZBand::UnderDock, HitMode::Never, 0.0, 0.0), sprite(2, ZBand::Front, HitMode::Never, 0.0, 0.0)];
         run(&mut c, &s, t0);
-        let ids: Vec<isize> = c.band_ids(ZBand::UnderDock, false).into_iter().map(|i| i.0).collect();
+        let ids: Vec<isize> = c.band_ids(ZBand::UnderDock).into_iter().map(|i| i.0).collect();
         assert_eq!(ids.len(), 1);
         assert!(LayeredHost::new(Box::new(fp_platform::null::NullSprites::default())).under_dock_ids().is_empty());
     }
@@ -836,6 +929,38 @@ mod tests {
         m[1].frame.y = 5.0;
         run(&mut c, &m, t0);
         assert!(!log(&mut c).contains(&"place 2 Topmost".to_string()));
+    }
+
+    #[test]
+    fn behind_windows_band_stacks_over_decorations_and_stays_down() {
+        let t0 = Instant::now();
+        let mut c = Core::new(Mock::default());
+        // The ball (window 1) sits on the taskbar strip; the decoration is window 2.
+        let ball = sprite(1, ZBand::BehindWindows, HitMode::Alpha, 200.0, 5.0);
+        let decor = sprite(2, ZBand::Desktop, HitMode::Never, 100.0, 500.0);
+        run(&mut c, &[ball], t0);
+        let l = log(&mut c);
+        assert!(l.contains(&"place 1 NotTopmost".to_string()), "{l:?}");
+        assert!(!l.contains(&"place 1 Topmost".to_string()), "never raised over the taskbar: {l:?}");
+        // One stack for both bands, in sprite order.
+        run(&mut c, &[decor, ball], t0);
+        assert!(log(&mut c).contains(&"stack [2, 1]".to_string()));
+        run(&mut c, &[decor, ball], t0);
+        assert!(log(&mut c).is_empty());
+        // After a press the stack is checked again on the next syncs only.
+        c.order_checks = ORDER_CHECKS;
+        for _ in 0..ORDER_CHECKS + 2 {
+            run(&mut c, &[decor, ball], t0);
+        }
+        assert_eq!(log(&mut c), vec!["stack [2, 1]"; ORDER_CHECKS as usize]);
+        // Maintenance settles decorations only.
+        run(&mut c, &[decor, ball], t0 + MAINTAIN_EVERY);
+        assert!(!log(&mut c).contains(&"place 1 Topmost".to_string()));
+        // Back in front: out of the desktop stack.
+        let front = Sprite { z: ZBand::Front, ..ball };
+        run(&mut c, &[decor, front], t0 + MAINTAIN_EVERY);
+        let l = log(&mut c);
+        assert!(l.contains(&"place 1 Topmost".to_string()) && l.contains(&"stack [2]".to_string()), "{l:?}");
     }
 
     #[test]

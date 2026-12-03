@@ -66,11 +66,22 @@ pub struct Config {
     pub keep_clear: bool,
     /// Behind-windows mode (desktop-native 3.3).
     pub behind: bool,
+    /// Setting `objectsBehind`: in behind-windows mode the taskbar's snow
+    /// stays behind the windows too.
+    pub dock_behind: bool,
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Self { factory: None, share: 1.0, wind: Wind::None, lightning: true, keep_clear: false, behind: false }
+        Self {
+            factory: None,
+            share: 1.0,
+            wind: Wind::None,
+            lightning: true,
+            keep_clear: false,
+            behind: false,
+            dock_behind: false,
+        }
     }
 }
 
@@ -86,6 +97,7 @@ trait HostOps {
     fn set_lightning(&self, on: bool);
     fn set_keep_clear(&self, on: bool);
     fn set_behind_windows(&self, on: bool);
+    fn set_dock_behind(&self, on: bool);
     fn update(&self, screens: &[ScreenSnap], interval: f64, to_other_space: bool);
     fn keep_on_top(&self);
     fn set_under_dock(&self, ids: Vec<isize>);
@@ -123,6 +135,9 @@ impl<B: OverlayBackend> HostOps for host::Host<B> {
     }
     fn set_behind_windows(&self, on: bool) {
         host::Host::set_behind_windows(self, on);
+    }
+    fn set_dock_behind(&self, on: bool) {
+        host::Host::set_dock_behind(self, on);
     }
     fn update(&self, screens: &[ScreenSnap], interval: f64, to_other_space: bool) {
         host::Host::update(self, screens, interval, to_other_space);
@@ -232,6 +247,14 @@ impl OverlayHost {
     pub fn set_behind_windows(&self, on: bool) {
         if let Some(h) = &self.inner {
             h.set_behind_windows(on);
+        }
+    }
+
+    /// In behind-windows mode, keep the snow on the taskbar behind the
+    /// windows as well (it is on the above panel otherwise).
+    pub fn set_dock_behind(&self, on: bool) {
+        if let Some(h) = &self.inner {
+            h.set_dock_behind(on);
         }
     }
 

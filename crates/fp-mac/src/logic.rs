@@ -23,15 +23,19 @@ pub const DESKTOP_ICON_LEVEL: i64 = MIN_LEVEL + 40;
 pub const NORMAL_LEVEL: i64 = 0;
 /// `kCGUtilityWindowLevel`: right below the Dock (`ZBand::UnderDock`).
 pub const UNDER_DOCK_LEVEL: i64 = 19;
+/// Front sprites (`ZBand::Front`: snowballs, snowmen, trees, visitors): right
+/// below the Dock too. They stand on the Dock, and its magnified icons grow
+/// up into them, so the Dock has to draw in front.
+pub const SPRITE_LEVEL: i64 = UNDER_DOCK_LEVEL;
 /// `kCGDockWindowLevel`. Foreign windows at or above it are system chrome.
 pub const DOCK_LEVEL: i64 = 20;
-/// Front overlay panels and the "above" panel of behind mode: right below the
-/// Dock. Snow on the Dock rests above its background, in the Dock window's
-/// clear part, so it still shows, while the Dock draws its magnified icons
-/// in front of the snow.
-pub const PANEL_LEVEL: i64 = UNDER_DOCK_LEVEL;
-/// `kCGStatusWindowLevel` + 1: our own topmost windows (cards, front sprites)
-/// stay above the panels and the Dock.
+/// Front overlay panels and the "above" panel of behind mode: below the Dock
+/// and one below the sprites, which stay in front of the snow. Snow on the
+/// Dock rests above its background, in the Dock window's clear part, so it
+/// still shows, while the Dock draws its magnified icons in front of the snow.
+pub const PANEL_LEVEL: i64 = SPRITE_LEVEL - 1;
+/// `kCGStatusWindowLevel` + 1: our own topmost windows (cards, a decoration
+/// raised over the Dock) stay above the panels, the sprites and the Dock.
 pub const FRONT_LEVEL: i64 = 26;
 /// Behind mode: the main panel right above the desktop icons.
 pub const BEHIND_LEVEL: i64 = DESKTOP_ICON_LEVEL + 1;
@@ -310,8 +314,10 @@ pub fn raw_window(d: &impl WindowDict) -> Option<RawWindow> {
     })
 }
 
+/// The Dock's owner name in the window list (a process name, not localized).
+const DOCK_OWNER: &str = "Dock";
 /// Owners whose layer-0 windows are system chrome, not app windows.
-const SKIP_OWNERS: [&str; 2] = ["Window Server", "Dock"];
+const SKIP_OWNERS: [&str; 2] = ["Window Server", DOCK_OWNER];
 
 impl RawWindow {
     /// Bounds in pixels.
@@ -390,13 +396,16 @@ pub fn fullscreen(list: &[RawWindow], own_pid: i64, screens: &[PixelRect], sp: S
 }
 
 /// `SpriteBackend::covered`: a visible foreign window from `above` (the
-/// windows in front of ours) contains the Quartz point `at`.
-pub fn covered(above: &[RawWindow], own_pid: i64, at: (f64, f64)) -> bool {
+/// windows in front of ours) contains the Quartz point `at`. The Dock's
+/// window spans the whole screen and is clear outside the Dock itself, so it
+/// only counts where `dock_takes(id)` says it would take a click.
+pub fn covered(above: &[RawWindow], own_pid: i64, at: (f64, f64), dock_takes: impl Fn(i64) -> bool) -> bool {
     above.iter().any(|w| {
         w.pid != own_pid
             && w.alpha > 0.01
             && w.owner != "Window Server"
             && w.bounds.is_some_and(|[x, y, bw, bh]| at.0 >= x && at.0 < x + bw && at.1 >= y && at.1 < y + bh)
+            && (w.owner != DOCK_OWNER || dock_takes(w.id))
     })
 }
 
@@ -563,8 +572,9 @@ mod tests {
     fn levels() {
         assert_eq!(DESKTOP_ICON_LEVEL, -2_147_483_608);
         const { assert!(BEHIND_LEVEL < DESKTOP_SPRITE_LEVEL && DESKTOP_SPRITE_LEVEL < NORMAL_LEVEL) };
-        const { assert!(PANEL_LEVEL < DOCK_LEVEL && DOCK_LEVEL < FRONT_LEVEL) };
-        assert!(dock_above(UNDER_DOCK_LEVEL) && dock_above(DESKTOP_SPRITE_LEVEL));
+        const { assert!(PANEL_LEVEL < SPRITE_LEVEL && SPRITE_LEVEL < DOCK_LEVEL && DOCK_LEVEL < FRONT_LEVEL) };
+        const { assert!(NORMAL_LEVEL < PANEL_LEVEL && UNDER_DOCK_LEVEL < DOCK_LEVEL) };
+        assert!(dock_above(UNDER_DOCK_LEVEL) && dock_above(SPRITE_LEVEL) && dock_above(DESKTOP_SPRITE_LEVEL));
         assert!(!dock_above(FRONT_LEVEL) && !dock_above(DOCK_LEVEL));
         assert_eq!(WINDOW_CORNER, 10.0);
     }
@@ -771,11 +781,17 @@ mod tests {
             RawWindow { owner: "Window Server".into(), ..win(3, 0, 5, [0.0, 0.0, 100.0, 100.0]) },
             RawWindow { bounds: None, ..win(4, 0, 5, [0.0; 4]) },
         ];
-        assert!(!covered(&above, 7, (50.0, 50.0)));
+        let never = |_| false;
+        assert!(!covered(&above, 7, (50.0, 50.0), never));
         let foreign = win(5, 0, 5, [0.0, 0.0, 100.0, 100.0]);
-        assert!(covered(std::slice::from_ref(&foreign), 7, (0.0, 99.5)));
-        assert!(!covered(std::slice::from_ref(&foreign), 7, (100.0, 50.0)));
-        assert!(!covered(&[foreign], 7, (50.0, -1.0)));
+        assert!(covered(std::slice::from_ref(&foreign), 7, (0.0, 99.5), never));
+        assert!(!covered(std::slice::from_ref(&foreign), 7, (100.0, 50.0), never));
+        assert!(!covered(&[foreign], 7, (50.0, -1.0), never));
+        // The Dock's screen-sized window covers only where it takes the click.
+        let dock = RawWindow { owner: "Dock".into(), ..win(6, 20, 9, [0.0, 0.0, 1440.0, 900.0]) };
+        assert!(!covered(std::slice::from_ref(&dock), 7, (700.0, 400.0), never));
+        assert!(covered(std::slice::from_ref(&dock), 7, (700.0, 880.0), |id| id == 6));
+        assert!(!covered(&[dock], 7, (700.0, 880.0), |id| id == 5));
 
         let seen = own_seen(&[win(1, 26, 7, [0.0; 4]), win(2, 0, 5, [0.0; 4])], 7);
         assert_eq!(seen[0], fp_platform::overlay::Seen { hwnd: 1, topmost: true, visible: true, own_thread: true });

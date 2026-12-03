@@ -35,7 +35,7 @@ use fp_core::feed::{Burst, SnowFeed};
 use fp_core::frame::{FIRST_DT, MAX_DT};
 use fp_core::geom::{Frame, Vec2};
 use fp_core::rng::{Lcg64, Rng, mix_seed};
-use fp_core::scene::{Owner, PointerInput, Sprite, SpriteKey};
+use fp_core::scene::{Owner, PointerInput, Sprite, SpriteKey, ZBand};
 use fp_core::settings::Settings;
 use fp_core::surface::ScreenSnap;
 use fp_fight::{Fight, FightEvent};
@@ -122,8 +122,12 @@ pub struct WorldOutput {
     pub decor_menu: Option<(u64, fp_core::geom::Vec2)>,
 }
 
-/// Minimum spacing between two steps (snowballs 3.1).
-const MIN_STEP: f64 = 0.0125;
+/// Minimum spacing between two steps: half a driver period. The driver
+/// ticks about every 16 ms, and a tick that comes late is followed by one
+/// that comes on time, less than a period later. With the spec's 12.5 ms
+/// (snowballs 3.1, made for a faster driver) that second tick did not step,
+/// and whatever was moving stood still for two periods.
+const MIN_STEP: f64 = 0.008;
 /// Planting waits for the shelves: every 0.5 s, at most 16 tries (trees 3.1).
 const PLANT_TRIES: u8 = 16;
 const PLANT_EVERY: f64 = 0.5;
@@ -173,6 +177,9 @@ pub struct World {
     started: bool,
     paused: bool,
     snowballs: bool,
+    /// Setting `objectsBehind`: everything but the decorations goes behind
+    /// the open windows.
+    behind: bool,
     last: Option<f64>,
     snaps: Vec<ScreenSnap>,
     ledges: Ledges,
@@ -211,6 +218,7 @@ impl World {
             started: false,
             paused: false,
             snowballs: settings.snowballs,
+            behind: settings.objects_behind,
             last: None,
             snaps: Vec::new(),
             ledges: Ledges::default(),
@@ -350,11 +358,11 @@ impl World {
         self.decor.max()
     }
 
-    /// One UI-thread step (snowballs 4). Gated internally to >= 12.5 ms.
+    /// One UI-thread step (snowballs 4). Gated internally to >= 8 ms.
     pub fn step(&mut self, input: &WorldInput<'_>, out: &mut WorldOutput) {
         out.sprites.clear();
         let now = input.now;
-        // A broken clock (NaN/inf) or a step closer than 12.5 ms (including
+        // A broken clock (NaN/inf) or a step closer than 8 ms (including
         // time going backwards, dt <= 0) only reports the sprites again.
         if !now.is_finite() || self.last.is_some_and(|l| now - l < MIN_STEP) {
             self.collect(out);
@@ -416,6 +424,7 @@ impl World {
         self.visitors.set_away(&s.visitors_away);
         self.visitors.set_often(s.often_visits);
         self.visitors.set_behind_windows(s.behind_windows);
+        self.behind = s.objects_behind;
         self.grove.set_max(s.max_placed);
         self.decor.set_max(s.max_placed);
         if self.snowballs && !s.snowballs {
@@ -870,10 +879,18 @@ impl World {
     fn collect(&self, out: &mut WorldOutput) {
         self.decor.sprites(&mut out.sprites);
         if self.on {
+            let first = out.sprites.len();
             self.grove.sprites(&mut out.sprites);
             self.balls.sprites(&mut out.sprites);
             self.fight.sprites(&mut out.sprites);
             self.visitors.sprites(&mut out.sprites);
+            if self.behind {
+                // All of them, the plough too: a tree rides the train and
+                // the yeti walks up to a snowman, so they share one layer.
+                for s in &mut out.sprites[first..] {
+                    s.z = ZBand::BehindWindows;
+                }
+            }
         }
     }
 }

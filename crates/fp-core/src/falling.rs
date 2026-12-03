@@ -36,6 +36,9 @@ pub trait Falling: Send {
     }
     /// Is an above panel attached (snow splits its layers)?
     fn set_split(&mut self, _on: bool) {}
+    /// Setting `objectsBehind`: with the layers split, the taskbar's snow
+    /// stays on the main panel, behind the windows, like what stands on it.
+    fn set_dock_behind(&mut self, _on: bool) {}
     /// Is there anything to draw on the above panel this frame?
     fn has_above(&self) -> bool {
         false
@@ -73,6 +76,7 @@ mod tests {
         d.keep_clear(true);
         d.set_lightning(true);
         d.set_split(true);
+        d.set_dock_behind(true);
         assert_eq!(d.share(), 2.0);
         assert!(!d.draws_above());
         assert!(!d.has_above());

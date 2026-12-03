@@ -149,9 +149,9 @@ impl PanelWindow for Panel {
     }
 }
 
-/// `RaisePanels` (3.4): own topmost windows (cards, front sprites) above the
-/// panels at [`FRONT_LEVEL`]. Panels and `under_dock` stay; the status item
-/// and menus (level >= the panel level) are never touched.
+/// `RaisePanels` (3.4): own topmost windows (cards) above the panels at
+/// [`FRONT_LEVEL`]. Panels and `under_dock` stay; the sprites, the status
+/// item and menus (level >= the panel level) are never touched.
 fn raise_own(mtm: MainThreadMarker, panels: &[isize], under_dock: &[isize]) {
     let seen = logic::own_seen(&winlist::all_on_screen(), winlist::own_pid());
     for n in plan::raise_targets(&seen, panels, under_dock) {

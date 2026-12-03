@@ -1062,6 +1062,31 @@ fn bursts_shatter_into_lumps_and_puffs() {
 // ---- drawing ----
 
 #[test]
+fn dock_snow_stays_on_the_main_panel_when_asked() {
+    let mut f = field(71);
+    f.update(&[surf(0, 0.0, 0.0, 800.0, 40.0), surf(5, 200.0, 200.0, 100.0, 100.0)], 0.016, false);
+    pile(&mut f, SurfaceId::Dock, 6.0);
+    let drifts = |f: &SnowField, layer| {
+        let mut l = DrawList::default();
+        f.draw(layer, &mut l);
+        l.passes.iter().filter(|p| p.kind == PassKind::SnowDrift).count()
+    };
+    f.set_split(true);
+    assert_eq!((drifts(&f, Layer::Main), drifts(&f, Layer::Above)), (0, 1));
+    assert!(f.has_above());
+    f.set_dock_behind(true);
+    assert_eq!((drifts(&f, Layer::Main), drifts(&f, Layer::Above)), (1, 0));
+    assert!(!f.has_above(), "nothing left for the above panel");
+    // A window's snow still goes above.
+    pile(&mut f, SurfaceId::Window(5), 6.0);
+    assert_eq!((drifts(&f, Layer::Main), drifts(&f, Layer::Above)), (1, 1));
+    assert!(f.has_above());
+    // Without the split everything is on the main panel either way.
+    f.set_split(false);
+    assert_eq!((drifts(&f, Layer::Main), drifts(&f, Layer::Above)), (2, 0));
+}
+
+#[test]
 fn draw_emits_passes_per_layer() {
     let mut f = field(70);
     let mut hidden_one = surf(7, 100.0, 100.0, 50.0, 50.0);

@@ -37,6 +37,13 @@ pub trait SpriteBackend {
     fn set_hit_mode(&mut self, _id: WinId, _mode: HitMode) {}
     /// z-order change without move/resize/activation.
     fn place(&mut self, id: WinId, p: Place);
+    /// Put a front-band window in its band: topmost by default. A platform
+    /// whose taskbar draws in front of these windows (macOS: the Dock's
+    /// magnified icons) keeps them below it, and `Place::Topmost` is left for
+    /// a desktop window raised over the taskbar.
+    fn place_front(&mut self, id: WinId) {
+        self.place(id, Place::Topmost);
+    }
     /// Lowest-z taskbar window among the topmost ones.
     fn lowest_taskbar(&self) -> Option<WinId>;
     /// A topmost taskbar window sits above `id`.
@@ -49,6 +56,11 @@ pub trait SpriteBackend {
     /// Re-apply topmost to those of `ids` found in the topmost band, keeping
     /// their relative order, so they end above everything else topmost.
     fn raise_front(&mut self, ids: &[WinId]);
+    /// Stack the topmost-band windows `ids` in that order, back to front.
+    /// For a platform that reorders them on its own (macOS orders a window
+    /// front when it is shown or clicked); the default leaves the z-order as
+    /// the windows were made.
+    fn order_front(&mut self, _ids: &[WinId]) {}
     /// Order `ids` (back to front) right above the desktop host.
     fn stack_desktop(&mut self, ids: &[WinId]);
     /// Dispatch pending messages of this thread.

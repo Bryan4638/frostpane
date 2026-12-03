@@ -123,6 +123,7 @@ pub enum UiAction {
     SetLanguage(Lang),
     SetSnowballs(bool),
     SetBehindWindows(bool),
+    SetObjectsBehind(bool),
     SetKeepClear(bool),
     SetOftenVisits(bool),
     SetPauseOnBattery(bool),

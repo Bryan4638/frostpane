@@ -434,6 +434,7 @@ impl<B: OverlayBackend> State<B> {
         f.set_wind(cfg.wind);
         f.set_lightning(cfg.lightning);
         f.keep_clear(cfg.keep_clear);
+        f.set_dock_behind(cfg.dock_behind);
         f.show_ground(true);
     }
 
@@ -801,6 +802,12 @@ impl<B: OverlayBackend> Host<B> {
         let mut st = self.st();
         st.cfg.keep_clear = on;
         st.each_fall(|f| f.keep_clear(on));
+    }
+
+    pub(crate) fn set_dock_behind(&self, on: bool) {
+        let mut st = self.st();
+        st.cfg.dock_behind = on;
+        st.each_fall(|f| f.set_dock_behind(on));
     }
 
     pub(crate) fn set_behind_windows(&self, on: bool) {

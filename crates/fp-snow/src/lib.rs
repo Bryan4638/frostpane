@@ -119,6 +119,7 @@ pub struct SnowField {
     ground_shown: bool,
     keep_clear: bool,
     split: bool,
+    dock_behind: bool,
     cursor_prev: Option<Vec2>,
 }
 
@@ -150,6 +151,7 @@ impl SnowField {
             ground_shown: true,
             keep_clear: false,
             split: false,
+            dock_behind: false,
             cursor_prev: None,
         };
         let spread = 0.8 * f.cfg.height;
@@ -580,6 +582,12 @@ impl SnowField {
         }
     }
 
+    /// Does this ledge's snow go to the above panel? Every ledge while the
+    /// layers are split, except the taskbar's when it stays behind the windows.
+    fn above(&self, id: SurfaceId) -> bool {
+        self.split && !(self.dock_behind && id == SurfaceId::Dock)
+    }
+
     fn draw_drift(d: &Drift, out: &mut DrawList) {
         if d.is_empty() {
             return;
@@ -711,8 +719,8 @@ impl Falling for SnowField {
         if main && self.ground_shown {
             Self::draw_drift(&self.ground, out);
         }
-        if self.split != main {
-            for (_, d) in &self.ledges {
+        for (id, d) in &self.ledges {
+            if self.above(*id) != main {
                 Self::draw_drift(d, out);
             }
         }
@@ -762,8 +770,12 @@ impl Falling for SnowField {
         self.split = on;
     }
 
+    fn set_dock_behind(&mut self, on: bool) {
+        self.dock_behind = on;
+    }
+
     fn has_above(&self) -> bool {
-        self.ledges.iter().any(|(_, d)| !d.is_empty())
+        self.ledges.iter().any(|(id, d)| !d.is_empty() && !(self.dock_behind && *id == SurfaceId::Dock))
     }
 }
 

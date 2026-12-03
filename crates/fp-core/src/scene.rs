@@ -46,6 +46,9 @@ pub enum ZBand {
     UnderDock,
     /// On the desktop layer, behind all normal windows (decorations).
     Desktop,
+    /// On the desktop layer too, in front of the decorations, and never
+    /// raised over the taskbar (objects with the `objectsBehind` setting).
+    BehindWindows,
 }
 
 /// How the window takes mouse input.
