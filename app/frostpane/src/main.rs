@@ -186,7 +186,15 @@ fn main() -> eframe::Result {
     };
 
     let opts = eframe::NativeOptions {
-        viewport: fp_ui::viewport_builder(lang, settings.seen_welcome, work_height, true, !quiet_start),
+        // macOS keeps the system's window buttons and its glass behind the sidebar.
+        viewport: fp_ui::viewport_builder(
+            lang,
+            settings.seen_welcome,
+            work_height,
+            !cfg!(target_os = "macos"),
+            cfg!(target_os = "macos"),
+            !quiet_start,
+        ),
         wgpu_options: fp_ui::wgpu_options(),
         ..Default::default()
     };

@@ -170,7 +170,7 @@ fn main() -> eframe::Result {
         ..HostInfo::default()
     };
     let opts = eframe::NativeOptions {
-        viewport: fp_ui::viewport_builder(lang, !onboarding, 1000.0, true, true).with_position([40.0, 40.0]),
+        viewport: fp_ui::viewport_builder(lang, !onboarding, 1000.0, true, false, true).with_position([40.0, 40.0]),
         ..Default::default()
     };
     eframe::run_native(

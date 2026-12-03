@@ -180,7 +180,8 @@ fn host(walls: bool) -> HostInfo {
         day_pack: None,
         login_on: true,
         seen_changelog: Some(crate::changelog::latest().to_string()),
-        custom_chrome: true,
+        // macOS keeps the system's window buttons; the others draw their own.
+        custom_chrome: !cfg!(target_os = "macos"),
         decoder: None,
         work_areas: vec![Rect::from_min_size(Pos2::ZERO, vec2(1920.0, 1040.0))],
         ..HostInfo::default()

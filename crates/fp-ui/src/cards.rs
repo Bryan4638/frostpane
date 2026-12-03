@@ -105,7 +105,9 @@ const DRESS_WINDOW: (f32, f32) =
 const TREE_WINDOW: (f32, f32) =
     ((fp_trees::CARD_SIZE.0 + 2.0 * dress::ROOM) as f32, (fp_trees::CARD_SIZE.1 + 2.0 * dress::ROOM) as f32);
 const LIMIT_WINDOW: (f32, f32) = (cardmodel::LIMIT_SIZE.0 as f32, cardmodel::LIMIT_SIZE.1 as f32);
-const PICKER_WINDOW: (f32, f32) = (400.0, 560.0);
+/// The four tiles of a row and the tallest language (two buttons under a
+/// three-line hint) fit inside the glass, gutter included.
+const PICKER_WINDOW: (f32, f32) = (424.0, 632.0);
 /// Wide enough for three buttons in the failed state (French, German).
 const UPDATE_WINDOW: (f32, f32) = (520.0, 300.0);
 /// The one-item menu: a 200 x 52 card plus the glass gutter.
@@ -213,7 +215,34 @@ pub struct Cards {
     tex: Textures,
     rng: Lcg64,
     actions: Vec<CardAction>,
+    /// The host draws the glass material behind the cards ([`Cards::set_backdrop`]).
+    backdrop: bool,
+    /// The glass panes painted by the last [`Cards::show`].
+    panes: Vec<GlassPane>,
 }
+
+/// The glass pane of one card inside its window, for a host that draws the
+/// material itself (macOS: Liquid Glass behind the card's pixels).
+#[derive(Clone, Debug, PartialEq)]
+pub struct GlassPane {
+    /// Title of the card's window.
+    pub window: String,
+    /// The pane in window points, from the window's top-left corner.
+    pub rect: Rect,
+    pub radius: f32,
+    /// The card's fade, 0 to 1.
+    pub opacity: f32,
+}
+
+/// Window title of the card `name`.
+fn card_title(name: &str) -> String {
+    format!("Frostpane {name}")
+}
+
+/// Context data: the host draws the material (`bool`).
+const BACKDROP_ID: &str = "fp_card_backdrop";
+/// Context data: the panes painted this pass (`Vec<GlassPane>`).
+const PANES_ID: &str = "fp_card_panes";
 
 /// Screenshot harness hooks: states a real run reaches only by clicking.
 #[cfg(test)]
@@ -295,7 +324,21 @@ impl Cards {
             tex: Textures::new(),
             rng: Lcg64::new(seed),
             actions: Vec::new(),
+            backdrop: false,
+            panes: Vec::new(),
         }
+    }
+
+    /// The host draws the glass material behind each card (see
+    /// [`Cards::panes`]): the cards then only tint it.
+    pub fn set_backdrop(&mut self, on: bool) {
+        self.backdrop = on;
+    }
+
+    /// The glass panes of the cards shown by the last [`Cards::show`]; empty
+    /// unless [`Cards::set_backdrop`] is on.
+    pub fn panes(&self) -> &[GlassPane] {
+        &self.panes
     }
 
     /// Any card window open (the host keeps repainting while true).
@@ -598,6 +641,11 @@ impl Cards {
     /// Show every open card; returns what the user asked for.
     pub fn show(&mut self, ctx: &Context, lang: Lang) -> Vec<CardAction> {
         let now = ctx.input(|i| i.time);
+        let backdrop = self.backdrop;
+        ctx.data_mut(|d| {
+            d.insert_temp(egui::Id::unique(BACKDROP_ID), backdrop);
+            d.insert_temp(egui::Id::unique(PANES_ID), Vec::<GlassPane>::new());
+        });
         self.show_dress(ctx, lang, now);
         self.show_tree(ctx, lang, now);
         self.show_quote(ctx, lang, now);
@@ -610,14 +658,21 @@ impl Cards {
         if self.any_open() {
             ctx.request_repaint_after(std::time::Duration::from_millis(16));
         }
+        self.panes = ctx.data_mut(|d| d.remove_temp(egui::Id::unique(PANES_ID))).unwrap_or_default();
         std::mem::take(&mut self.actions)
     }
 
-    fn builder(p: &Placed) -> ViewportBuilder {
+    /// `name` goes into the window title, which is how a host that draws
+    /// the glass itself finds the card's window ([`GlassPane::window`]).
+    fn builder(p: &Placed, name: &str) -> ViewportBuilder {
         ViewportBuilder::default()
-            .with_title("Frostpane")
+            .with_title(card_title(name))
             .with_decorations(false)
             .with_transparent(true)
+            // The cards paint their own shadow. The system's follows the
+            // painted pixels, soft shadow included, and macOS outlines that
+            // shape with a dark hairline well outside the card.
+            .with_has_shadow(false)
             .with_always_on_top()
             .with_taskbar(false)
             .with_resizable(false)
@@ -632,12 +687,12 @@ impl Cards {
         let mut out = Vec::new();
         let op = c.at.fade.opacity(now);
         let focus_close = self.focus_close;
-        let builder = Self::builder(&c.at).with_active(focus_close);
+        let builder = Self::builder(&c.at, "dress").with_active(focus_close);
         let tex = &mut self.tex;
         ctx.show_viewport_immediate(ViewportId::from_hash_of("fp_card_dress"), builder, |ui, _| {
             transparent_panel(ui, |ui| {
                 ui.set_opacity(op);
-                let card = glass(ui, &tk);
+                let card = glass(ui, "dress");
                 let mut inner = ui.new_child(UiBuilder::new().max_rect(card.shrink(16.0)));
                 inner.horizontal(|ui| {
                     widgets::label(ui, fp_text::dress_quip(lang, c.quip), 13.0, Color32::WHITE);
@@ -685,15 +740,9 @@ impl Cards {
                 }
                 let _ = scale;
                 inner.add_space(2.0);
-                if widgets::quiet_button(
-                    &mut inner,
-                    &tk,
-                    fp_text::t(lang, Key::DressReset),
-                    30.0,
-                    dress::can_reset(&c.look),
-                )
-                .clicked()
-                {
+                let can_reset = dress::can_reset(&c.look);
+                let reset = widgets::quiet_button(&mut inner, &tk, fp_text::t(lang, Key::DressReset), 30.0, can_reset);
+                if reset.clicked() {
                     c.look = dress::reset();
                     out.push(CardAction::RestyleSnowman { bottom: c.bottom, look: None });
                 }
@@ -720,13 +769,13 @@ impl Cards {
         let mut out = Vec::new();
         let op = c.at.fade.opacity(now);
         let focus_close = self.focus_close;
-        let builder = Self::builder(&c.at).with_active(focus_close);
+        let builder = Self::builder(&c.at, "tree").with_active(focus_close);
         let tex = &mut self.tex;
         let rng = &mut self.rng;
         ctx.show_viewport_immediate(ViewportId::from_hash_of("fp_card_tree"), builder, |ui, _| {
             transparent_panel(ui, |ui| {
                 ui.set_opacity(op);
-                let card = glass(ui, &tk);
+                let card = glass(ui, "tree");
                 let mut inner = ui.new_child(UiBuilder::new().max_rect(card.shrink(16.0)));
                 let ui = &mut inner;
                 let header = match c.header {
@@ -820,7 +869,7 @@ impl Cards {
         let _ = lang;
         let op = c.at.fade.opacity(now);
         let mut close = false;
-        let builder = Self::builder(&c.at).with_mouse_passthrough(false);
+        let builder = Self::builder(&c.at, "quote").with_mouse_passthrough(false);
         let size = c.at.size;
         ctx.show_viewport_immediate(ViewportId::from_hash_of("fp_card_quote"), builder, |ui, _| {
             transparent_panel(ui, |ui| {
@@ -927,7 +976,7 @@ impl Cards {
         let leaving = goal == cardmodel::LIMIT_EXIT;
         let bubble_a = cardmodel::limit_bubble_alpha(age) as f32;
         // Click-through and never activated: the window takes no mouse input.
-        let builder = Self::builder(&c.at).with_mouse_passthrough(true).with_active(false);
+        let builder = Self::builder(&c.at, "limit").with_mouse_passthrough(true).with_active(false);
         let puppet_state = c.puppet;
         ctx.show_viewport_immediate(ViewportId::from_hash_of("fp_card_limit"), builder, |ui, _| {
             transparent_panel(ui, |ui| {
@@ -1009,7 +1058,7 @@ impl Cards {
         let Some(c) = self.pointer.take() else { return };
         let age = now - c.born;
         let Some(op) = cardmodel::pointer_opacity(age) else { return };
-        let builder = Self::builder(&c.at).with_mouse_passthrough(true).with_active(false);
+        let builder = Self::builder(&c.at, "pointer").with_mouse_passthrough(true).with_active(false);
         let plan = c.plan;
         ctx.show_viewport_immediate(ViewportId::from_hash_of("fp_card_pointer"), builder, |ui, _| {
             transparent_panel(ui, |ui| {
@@ -1071,11 +1120,11 @@ impl Cards {
         let op = c.at.fade.opacity(now);
         let mut out = Vec::new();
         let mut done = false;
-        let builder = Self::builder(&c.at);
+        let builder = Self::builder(&c.at, "station");
         ctx.show_viewport_immediate(ViewportId::from_hash_of("fp_card_station"), builder, |ui, _| {
             transparent_panel(ui, |ui| {
                 ui.set_opacity(op);
-                let card = glass(ui, &tk);
+                let card = glass(ui, "station");
                 let mut inner = ui.new_child(UiBuilder::new().max_rect(card.shrink(16.0)));
                 let ui = &mut inner;
                 widgets::label(ui, fp_text::t(lang, fp_text::Key::StationTitle), 13.0, Color32::WHITE);
@@ -1122,12 +1171,12 @@ impl Cards {
         let mut notes = false;
         let mut install = false;
         let (phase, manual) = (self.update_phase, self.update_manual);
-        let builder = Self::builder(&c.at);
+        let builder = Self::builder(&c.at, "update");
         let tex = &mut self.tex;
         ctx.show_viewport_immediate(ViewportId::from_hash_of("fp_card_update"), builder, |ui, _| {
             transparent_panel(ui, |ui| {
                 ui.set_opacity(op);
-                let card = glass(ui, &tk);
+                let card = glass(ui, "update");
                 let mut inner = ui.new_child(UiBuilder::new().max_rect(card.shrink2(vec2(24.0, 22.0))));
                 let ui = &mut inner;
                 ui.horizontal(|ui| {
@@ -1234,15 +1283,14 @@ impl Cards {
     /// The one-item menu: a single row button; focus loss or Escape closes it.
     fn show_menu(&mut self, ctx: &Context, now: f64) {
         let Some(mut c) = self.menu.take() else { return };
-        let tk = Tokens::new(true);
         let op = c.at.fade.opacity(now);
         let mut close = false;
         let mut chosen = false;
-        let builder = Self::builder(&c.at);
+        let builder = Self::builder(&c.at, "menu");
         ctx.show_viewport_immediate(ViewportId::from_hash_of("fp_card_menu"), builder, |ui, _| {
             transparent_panel(ui, |ui| {
                 ui.set_opacity(op);
-                let card = glass(ui, &tk);
+                let card = glass(ui, "menu");
                 let row = card.shrink(6.0);
                 let resp = ui.interact(row, egui::Id::unique("fp_menu_item"), Sense::click());
                 if resp.hovered() {
@@ -1279,13 +1327,13 @@ impl Cards {
         let op = c.at.fade.opacity(now);
         let mut out = Vec::new();
         let mut close = false;
-        let builder = Self::builder(&c.at);
+        let builder = Self::builder(&c.at, "picker");
         let tex = &mut self.tex;
         let full = c.count >= c.max;
         ctx.show_viewport_immediate(ViewportId::from_hash_of("fp_card_picker"), builder, |ui, _| {
             transparent_panel(ui, |ui| {
                 ui.set_opacity(op);
-                let card = glass(ui, &tk);
+                let card = glass(ui, "picker");
                 let mut inner = ui.new_child(UiBuilder::new().max_rect(card.shrink(16.0)));
                 let ui = &mut inner;
                 ui.horizontal(|ui| {
@@ -1372,31 +1420,46 @@ fn transparent_panel(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
     egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, add);
 }
 
+/// Corner radius of a glass card; a low card (the one-item menu) is rounder
+/// than half its height allows, so it is capped.
+const GLASS_RADIUS: f32 = 22.0;
+
 /// Glass card (ui 3.9 CardParts.Card): fills the window minus the shadow
-/// gutter and returns the card rect.
-fn glass(ui: &mut Ui, _tk: &Tokens) -> Rect {
+/// gutter and returns the card rect. Where the host draws the material
+/// behind the window (`window` = the card's name), the card is only a tint
+/// over it and reports its pane; elsewhere it is a nearly opaque pane. Both
+/// get the lit edge of a drop of glass ([`bead`]).
+fn glass(ui: &mut Ui, window: &str) -> Rect {
     let full = ui.max_rect();
     let card = full.shrink(dress::ROOM as f32);
+    let radius = GLASS_RADIUS.min(card.height() * 0.42);
+    let backdrop = ui.ctx().data(|d| d.get_temp::<bool>(egui::Id::unique(BACKDROP_ID))).unwrap_or(false);
     let p = ui.painter();
     for i in 0..6 {
         let g = i as f32 * 3.0;
-        p.rect_filled(card.translate(vec2(0.0, 5.0)).expand(g), 14.0 + g, Color32::from_black_alpha(10));
+        p.rect_filled(card.translate(vec2(0.0, 5.0)).expand(g), radius + g, Color32::from_black_alpha(10));
     }
-    p.rect_filled(card, 14.0, Color32::from_rgba_unmultiplied(0x29, 0x29, 0x2E, theme::alpha_byte(0.97)));
-    p.rect_stroke(
-        card,
-        14.0,
-        egui::Stroke::new(1.0, Color32::from_white_alpha(theme::alpha_byte(0.10))),
-        egui::StrokeKind::Inside,
-    );
+    let (tint, alpha) = if backdrop { (GLASS_TINT, GLASS_TINT_ALPHA) } else { ([0x29, 0x29, 0x2E], 0.97) };
+    p.rect_filled(card, radius, Color32::from_rgba_unmultiplied(tint[0], tint[1], tint[2], theme::alpha_byte(alpha)));
+    widgets::bead(p, card, radius, 9.0, 1.0);
+    if backdrop {
+        let pane = GlassPane { window: card_title(window), rect: card, radius, opacity: ui.opacity() };
+        ui.ctx().data_mut(|d| d.get_temp_mut_or_default::<Vec<GlassPane>>(egui::Id::unique(PANES_ID)).push(pane));
+    }
     card
 }
+
+/// Tint over the host's glass: as thin as the cards' white text allows over
+/// a white window.
+const GLASS_TINT: [u8; 3] = [0x14, 0x15, 0x1B];
+const GLASS_TINT_ALPHA: f64 = 0.20;
 
 /// 22 px round button with a glyph (CardParts.Round).
 fn round_button(ui: &mut Ui, g: Glyph, enabled: bool) -> Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(22.0, 22.0), if enabled { Sense::click() } else { Sense::hover() });
     let op = if enabled { 1.0 } else { 0.4 };
     ui.painter().circle_filled(rect.center(), 11.0, Color32::from_white_alpha(theme::alpha_byte(0.10 * op)));
+    widgets::bead(ui.painter(), rect, 11.0, 3.0, 0.8 * op as f32);
     widgets::glyph(ui.painter(), g, rect.center(), 9.0, Color32::from_white_alpha(theme::alpha_byte(0.7 * op)));
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
@@ -1405,6 +1468,7 @@ fn round_text_button(ui: &mut Ui, text: &str, enabled: bool) -> Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(22.0, 22.0), if enabled { Sense::click() } else { Sense::hover() });
     let op = if enabled { 1.0 } else { 0.4 };
     ui.painter().circle_filled(rect.center(), 11.0, Color32::from_white_alpha(theme::alpha_byte(0.10 * op)));
+    widgets::bead(ui.painter(), rect, 11.0, 3.0, 0.8 * op as f32);
     ui.painter().text(
         rect.center(),
         Align2::CENTER_CENTER,
@@ -1425,6 +1489,7 @@ fn tab_pill(ui: &mut Ui, text: &str, on: bool, width: f32) -> Response {
         Color32::from_white_alpha(theme::alpha_byte(0.05))
     };
     ui.painter().rect_filled(rect, 13.0, fill);
+    widgets::bead(ui.painter(), rect, 13.0, 3.0, 0.8);
     let g = shrink_to(
         ui,
         text,
@@ -1465,6 +1530,7 @@ fn chip(
         0.05
     };
     ui.painter().rect_filled(rect, 12.0, Color32::from_white_alpha(theme::alpha_byte(fill * op)));
+    widgets::bead(ui.painter(), rect, 12.0, 5.0, 0.9 * op as f32);
     if on {
         ui.painter().rect_stroke(rect, 12.0, egui::Stroke::new(1.5, theme::rgb(0x66B2FF)), egui::StrokeKind::Inside);
     }
@@ -1504,6 +1570,7 @@ fn red_gold(ui: &mut Ui, text: &str) -> Response {
     let rect = Rect::from_center_size(rect.center(), rect.size() * scale);
     ui.painter().rect_filled(rect, 16.0, theme::rgb(0xC70F2E));
     ui.painter().rect_stroke(rect, 16.0, egui::Stroke::new(1.5, theme::rgb(0xE8B84A)), egui::StrokeKind::Inside);
+    widgets::bead(ui.painter(), rect.shrink(1.5), 14.5, 3.0, 0.8);
     ui.painter().galley(rect.center() - g.size() / 2.0, g, Color32::WHITE);
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
@@ -1616,7 +1683,7 @@ mod tests {
         c.toggle_picker(&cxx, 3, 100, 0.0);
         assert!(c.any_open() && c.picker_open() && c.limit_open());
         let r = c.picker_rect().unwrap();
-        assert_eq!((r.w, r.h), (400.0, 560.0));
+        assert_eq!((r.w, r.h), (424.0, 632.0));
         assert_eq!(c.tree_open(), Some(4));
         c.set_decor_counts(5, 100);
         assert_eq!(c.picker_counts(), Some((5, 100)));

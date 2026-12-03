@@ -1,6 +1,7 @@
 //! The macOS implementation of the platform seam.
 
 mod ax;
+mod glass;
 mod instance;
 mod notify;
 pub mod overlay;
@@ -53,6 +54,8 @@ pub struct Mac {
     hovered_at: Cell<Option<Instant>>,
     /// The driver timer, for [`Driver::pace`]; its guard owns it.
     driver: RefCell<Weak<Timer>>,
+    /// The material views of the open cards.
+    glass: RefCell<Vec<glass::Pane>>,
 }
 
 impl Mac {
@@ -67,6 +70,7 @@ impl Mac {
             dock: Cell::new(None),
             hovered_at: Cell::new(None),
             driver: RefCell::default(),
+            glass: RefCell::default(),
         }
     }
 }
@@ -265,6 +269,12 @@ impl Platform for Mac {
 }
 
 impl Shell for Mac {
+    fn has_card_glass(&self) -> bool {
+        true
+    }
+    fn card_glass(&self, panes: &[fp_platform::CardGlass]) {
+        glass::apply(self.mtm, &mut self.glass.borrow_mut(), panes);
+    }
     fn open_url(&self, url: &str) {
         shell::open_url(url);
     }

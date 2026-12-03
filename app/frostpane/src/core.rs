@@ -178,6 +178,8 @@ pub struct Core {
     next_daynight: f64,
     /// The driver runs at [`IDLE_MS`].
     idle_paced: bool,
+    /// The platform holds glass views for open cards ([`Core::dress_cards`]).
+    glass_shown: bool,
     cursor: Option<(i32, i32)>,
     outside: OutsideWatch,
     hot: Option<SpriteKey>,
@@ -590,6 +592,7 @@ impl Core {
             next_hover: now,
             next_daynight: now,
             idle_paced: false,
+            glass_shown: false,
             cursor: None,
             outside: OutsideWatch::default(),
             hot: None,
@@ -613,6 +616,7 @@ impl Core {
         core.cards.set_update_manual(core.update_manual());
         core.updated_toast = take_updated(&mut core.prefs, env!("CARGO_PKG_VERSION"));
         core.cards.set_focus_close(core.limits.no_global_cursor);
+        core.cards.set_backdrop(Os::has_card_glass(&*core.platform));
         core.shell.set_reduce_motion(core.reduce_motion);
         let wake = ctx.clone();
         match Tray::new(&core.weathers, lang, move || wake.request_repaint()) {
@@ -640,7 +644,8 @@ impl Core {
             day_pack: self.prefs.get_str(wallpaper::KEY_PACK).map(str::to_string),
             login_on: Os::login_is_on(&*self.platform),
             seen_changelog: self.prefs.get_str(KEY_SEEN_CHANGELOG).map(str::to_string),
-            custom_chrome: true,
+            custom_chrome: !cfg!(target_os = "macos"),
+            backdrop: Os::has_card_glass(&*self.platform),
             decoder: Some(Arc::new(crate::decode::decode)),
             work_areas: work_areas(&self.monitors),
             notices: notices(&self.limits),
@@ -1582,6 +1587,32 @@ impl Core {
         for a in self.cards.show(&ctx, self.lang) {
             self.apply_card(a);
         }
+        self.dress_cards();
+    }
+
+    /// Hand the glass panes of the open cards and of the main window (its
+    /// sidebar, while shown) to a platform that draws their material; one
+    /// more call after the last one went drops its view.
+    fn dress_cards(&mut self) {
+        let glass = |window: String, r: egui::Rect, radius: f32, opacity: f32| fp_platform::CardGlass {
+            window,
+            rect: [r.left(), r.top(), r.width(), r.height()].map(f64::from),
+            radius: f64::from(radius),
+            opacity: f64::from(opacity),
+        };
+        let mut panes: Vec<fp_platform::CardGlass> =
+            self.cards.panes().iter().map(|p| glass(p.window.clone(), p.rect, p.radius, p.opacity)).collect();
+        if self.visible
+            && !self.minimized
+            && let Some(r) = self.shell.glass_pane()
+        {
+            panes.push(glass(fp_text::t(self.lang, fp_text::Key::AppName).to_string(), r, 0.0, 1.0));
+        }
+        if panes.is_empty() && !self.glass_shown {
+            return;
+        }
+        self.glass_shown = !panes.is_empty();
+        Os::card_glass(&*self.platform, &panes);
     }
 
     // ---- UI actions ----

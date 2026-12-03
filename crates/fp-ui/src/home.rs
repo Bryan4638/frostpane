@@ -1,175 +1,283 @@
-//! Home screen frame: sky backdrop, header, tab bar, update button, body.
+//! Home screen frame: the sidebar (brand, navigation, updates), the page
+//! header and the page body.
 
 use crate::art;
-use crate::model::Tab;
+use crate::model::{self, Glyph, Pane, Tab};
 use crate::shell::{Shell, UPDATE_RESULT_SHOWN, UiAction, UpdateLine};
 use crate::theme;
 use crate::widgets;
 use eframe::egui::{self, Color32, Rect, Sense, Ui, UiBuilder, pos2, vec2};
 use fp_core::settings::Weathers;
 
-/// Flakes of the Home backdrop (ui 2.1).
-pub const HOME_FLAKES: usize = 40;
+/// Width of the sidebar, which runs the full height of the window.
+pub const SIDEBAR_W: f32 = 232.0;
+/// Height of the bar over a page: its title and its action.
+pub const HEADER_H: f32 = 68.0;
+/// Room at the top of the sidebar for the system's window buttons.
+const BUTTONS_ROOM: f32 = 46.0;
+/// Height of a sidebar row and the gap between two.
+const ROW_H: f32 = 32.0;
+const ROW_GAP: f32 = 2.0;
+
+/// Colour of a tab's sidebar icon.
+fn tab_icon(tab: Tab) -> (Glyph, u32) {
+    match tab {
+        Tab::Effects => (Glyph::SnowOnly, 0x0A84FF),
+        Tab::Wallpapers => (Glyph::Photo, 0x30B0C7),
+        Tab::HowTo => (Glyph::Info, 0xFF9F0A),
+        Tab::Changelog => (Glyph::Sparkle, 0xBF5AF2),
+        Tab::Settings => (Glyph::Gear, theme::GRAY_GLYPH),
+    }
+}
+
+/// Colour of a settings pane's sidebar icon.
+fn pane_tint(pane: Pane) -> u32 {
+    match pane {
+        Pane::General => theme::GRAY_GLYPH,
+        Pane::Screens => 0x5E5CE6,
+        Pane::About => 0x30D158,
+        Pane::Help => 0xFF6482,
+    }
+}
+
+/// One sidebar destination.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Dest {
+    Tab(Tab),
+    Pane(Pane),
+}
 
 impl Shell {
     pub(crate) fn home_ui(&mut self, ui: &mut Ui, w: &Weathers) {
         let tk = self.tk;
         let full = ui.max_rect();
         let ctx = ui.ctx().clone();
+        self.pane = model::pane_to_open(self.pane, self.host.displays.len());
 
-        // Sky, falling snow, snow bank (not hit-testable).
-        let (top, bottom) = tk.sky();
-        art::gradient(ui.painter(), full, top, bottom);
-        paint_snow(ui, full, HOME_FLAKES, self.now, 1.0);
-        paint_bank(ui, full, 34.0, 0.07);
-        ctx.request_repaint_after(std::time::Duration::from_millis(33));
+        let side = Rect::from_min_size(full.min, vec2(SIDEBAR_W, full.height()));
+        let page = Rect::from_min_max(pos2(side.right(), full.top()), full.max);
 
-        // Header: logo, name, version.
-        let header_y = full.top() + 30.0;
-        let logo = self.tex.app_icon(&ctx, 28.0);
-        if let Some(t) = &logo {
-            let r = Rect::from_min_size(pos2(full.left() + 22.0, header_y), vec2(28.0, 28.0));
-            ui.painter().image(t.id(), r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+        // The page: a graphite gradient with two faint pools of light, so
+        // the glass on it has something to catch.
+        let (top, bottom) = tk.backdrop();
+        art::gradient(ui.painter(), page, top, bottom);
+        let p = ui.painter().with_clip_rect(page);
+        glow(&p, pos2(page.right() - 120.0, page.top() - 60.0), 420.0, theme::rgb_a(theme::ACCENT, 0.13));
+        glow(&p, pos2(page.left() + 80.0, page.bottom() + 120.0), 460.0, theme::rgb_a(0x7D5CFF, 0.10));
+
+        // The sidebar: the system's glass where the host draws it behind the
+        // window (the UI only tints it), a plain pane elsewhere.
+        if self.host.backdrop {
+            ui.painter().rect_filled(side, 0.0, tk.sidebar_tint());
+            self.glass = Some(side);
+        } else {
+            ui.painter().rect_filled(side, 0.0, tk.sidebar());
         }
-        let name_pos = pos2(full.left() + 22.0 + 28.0 + 12.0, header_y + 14.0);
+        let edge = Rect::from_min_size(pos2(side.right() - 1.0, side.top()), vec2(1.0, side.height()));
+        ui.painter().rect_filled(edge, 0.0, tk.hairline());
+
+        self.sidebar(ui, side);
+
+        // Header: the page title and, on the effects page, the off button.
+        let title = match self.tab {
+            Tab::Settings => self.t(self.pane.title()),
+            tab => self.t(tab.title()),
+        };
         ui.painter().text(
-            name_pos,
+            pos2(page.left() + 28.0, page.top() + 42.0),
             egui::Align2::LEFT_CENTER,
-            fp_text::t(self.lang, fp_text::Key::AppName),
-            widgets::font(15.0),
-            tk.ink(),
+            title,
+            theme::semibold(22.0),
+            tk.ink_a(0.95),
         );
-        let ver = fp_text::version(self.lang, &self.host.version);
-        ui.painter().text(
-            pos2(full.right() - 24.0, header_y + 14.0),
-            egui::Align2::RIGHT_CENTER,
-            ver,
-            widgets::font(12.0),
-            tk.secondary(),
-        );
-
-        // Tab row (height 36, margin 18,16,18,12).
-        let row_top = header_y + 28.0 + 16.0;
-        let row = Rect::from_min_size(pos2(full.left() + 18.0, row_top), vec2(full.width() - 36.0, 36.0));
-        let mut row_ui = ui.new_child(UiBuilder::new().max_rect(row));
-        self.tab_bar(&mut row_ui, row);
-        self.update_button(&mut row_ui, row);
-
-        // Divider.
-        let div_y = row.bottom() + 12.0;
-        ui.painter().rect_filled(
-            Rect::from_min_size(pos2(full.left(), div_y), vec2(full.width(), 1.0)),
-            0.0,
-            tk.divider(),
-        );
+        if self.tab == Tab::Effects && w.weather_on() {
+            // Below the title bar zone (caption buttons, the system's drag
+            // area), which takes the clicks.
+            let right = page.right() - 28.0;
+            let r = Rect::from_min_max(pos2(right - 260.0, page.top() + 30.0), pos2(right, page.top() + 60.0));
+            let mut inner =
+                ui.new_child(UiBuilder::new().max_rect(r).layout(egui::Layout::right_to_left(egui::Align::Center)));
+            if widgets::quiet_button(&mut inner, &tk, self.t(fp_text::Key::TurnOffEffects), 30.0, true).clicked() {
+                self.emit(UiAction::Tray(crate::TrayAction::Off));
+            }
+        }
 
         // Body.
-        let body = Rect::from_min_max(pos2(full.left(), div_y + 1.0), full.max);
+        let body = Rect::from_min_max(pos2(page.left(), page.top() + HEADER_H), page.max);
         let mut body_ui = ui.new_child(UiBuilder::new().max_rect(body));
         match self.tab {
             Tab::Effects => self.scroll_body(&mut body_ui, "effects", |s, ui| s.effects_tab(ui, w)),
             Tab::Wallpapers => self.scroll_body(&mut body_ui, "wallpapers", |s, ui| s.wallpapers_tab(ui, w)),
             Tab::HowTo => self.scroll_body(&mut body_ui, "howto", |s, ui| s.howto_tab(ui)),
             Tab::Changelog => self.scroll_body(&mut body_ui, "changelog", |s, ui| s.changelog_tab(ui)),
-            Tab::Settings => self.settings_tab(&mut body_ui, w),
+            Tab::Settings => {
+                let id = format!("pane{}", self.pane as u8);
+                self.scroll_body(&mut body_ui, &id, |s, ui| s.settings_tab(ui, w));
+                self.language_popup(&ctx);
+            }
         }
         self.time_card_ui(&ctx, w);
     }
 
-    /// Scrollable tab body with the page margin (24,24,24,42).
+    /// Scrollable page body with the page margin (28, 4, 28, 32).
     fn scroll_body(&mut self, ui: &mut Ui, id: &str, add: impl FnOnce(&mut Shell, &mut Ui)) {
         let out = egui::ScrollArea::vertical().id_salt(id).auto_shrink([false, false]).show(ui, |ui| {
-            egui::Frame::new().inner_margin(egui::Margin { left: 24, right: 24, top: 24, bottom: 42 }).show(ui, |ui| {
+            egui::Frame::new().inner_margin(egui::Margin { left: 28, right: 28, top: 4, bottom: 32 }).show(ui, |ui| {
+                ui.set_width(ui.available_width());
                 add(self, ui);
             });
         });
-        // Bottom fade as a scroll cue while more content lies below.
-        let more = out.content_size.y - out.state.clamped_offset().y - out.inner_rect.height() > 4.0;
-        if more {
-            let r = out.inner_rect;
-            let (_, sky_bottom) = self.tk.sky();
+        // Fades as scroll cues: content runs on above or below.
+        let r = out.inner_rect;
+        let (top, bottom) = self.tk.backdrop();
+        if out.state.clamped_offset().y > 1.0 {
+            let strip = Rect::from_min_max(r.min, pos2(r.right(), r.top() + 18.0));
+            art::gradient(ui.painter(), strip, top, top.gamma_multiply(0.0));
+        }
+        if out.content_size.y - out.state.clamped_offset().y - r.height() > 4.0 {
             let strip = Rect::from_min_max(pos2(r.left(), r.bottom() - 36.0), r.max);
-            art::gradient(ui.painter(), strip, sky_bottom.gamma_multiply(0.0), sky_bottom);
+            art::gradient(ui.painter(), strip, bottom.gamma_multiply(0.0), bottom);
         }
     }
 
-    /// Tab buttons with the sliding pill (ui 2.2).
-    fn tab_bar(&mut self, ui: &mut Ui, row: Rect) {
+    /// The sidebar: brand, destinations with the sliding highlight, updates.
+    fn sidebar(&mut self, ui: &mut Ui, side: Rect) {
         let tk = self.tk;
         let ctx = ui.ctx().clone();
-        let mut x = row.left();
-        let mut hit: Option<Tab> = None;
-        let mut target = (row.left(), 60.0);
-        let mut cells = Vec::new();
-        for tab in Tab::ALL {
-            let title = fp_text::t(self.lang, tab.title());
-            let g = ui.painter().layout_no_wrap(title.to_string(), widgets::font(13.0), tk.ink());
-            let badge = tab == Tab::Changelog && self.badge;
-            let w = g.size().x + 22.0 + if badge { 22.0 } else { 0.0 };
-            let rect = Rect::from_min_size(pos2(x, row.top() + 3.0), vec2(w, 30.0));
-            if tab == self.tab {
-                target = (rect.left(), rect.width());
-            }
-            cells.push((tab, rect, g, badge));
-            x += w + 2.0;
+        // Our own caption buttons sit at the top right, so the brand starts
+        // at the top; the system's sit over the sidebar.
+        let mut y = side.top() + if self.host.custom_chrome { 22.0 } else { BUTTONS_ROOM };
+
+        // Brand: icon, name, version.
+        if let Some(t) = self.tex.app_icon(&ctx, 32.0) {
+            let r = Rect::from_min_size(pos2(side.left() + 18.0, y), vec2(32.0, 32.0));
+            ui.painter().image(t.id(), r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
         }
-        // Pill.
-        let (px, pw) = match self.tab_pill {
-            None => target,
-            Some(_) => (
-                ctx.animate_value_with_time(egui::Id::unique("fp_pill_x"), target.0, 0.28),
-                ctx.animate_value_with_time(egui::Id::unique("fp_pill_w"), target.1, 0.28),
-            ),
-        };
-        if self.tab_pill.is_none() {
-            // First placement without animation.
-            ctx.animate_value_with_time(egui::Id::unique("fp_pill_x"), target.0, 0.0);
-            ctx.animate_value_with_time(egui::Id::unique("fp_pill_w"), target.1, 0.0);
+        ui.painter().text(
+            pos2(side.left() + 60.0, y + 9.0),
+            egui::Align2::LEFT_CENTER,
+            self.t(fp_text::Key::AppName),
+            theme::semibold(15.0),
+            tk.ink_a(0.95),
+        );
+        ui.painter().text(
+            pos2(side.left() + 60.0, y + 25.0),
+            egui::Align2::LEFT_CENTER,
+            fp_text::version(self.lang, &self.host.version),
+            widgets::font(11.0),
+            tk.secondary(),
+        );
+        y += 32.0 + 20.0;
+
+        // Destinations: the tabs, then the settings panes under their title.
+        let mut rows: Vec<(Dest, Rect)> = Vec::new();
+        for tab in Tab::ALL.into_iter().filter(|t| *t != Tab::Settings) {
+            rows.push((
+                Dest::Tab(tab),
+                Rect::from_min_size(pos2(side.left() + 10.0, y), vec2(SIDEBAR_W - 20.0, ROW_H)),
+            ));
+            y += ROW_H + ROW_GAP;
         }
-        self.tab_pill = Some(target);
-        ui.painter().rect_filled(Rect::from_min_size(pos2(px, row.top() + 3.0), vec2(pw, 30.0)), 15.0, tk.ink10());
-        for (tab, rect, g, badge) in cells {
-            let resp = ui.interact(rect, egui::Id::unique(("fp_tab", tab as u8)), Sense::click());
-            let selected = tab == self.tab;
-            let op = if selected {
-                1.0
-            } else if resp.hovered() {
-                0.85
-            } else {
-                0.55
+        y += 14.0;
+        ui.painter().text(
+            pos2(side.left() + 20.0, y + 8.0),
+            egui::Align2::LEFT_CENTER,
+            self.t(Tab::Settings.title()),
+            theme::semibold(11.5),
+            tk.secondary(),
+        );
+        y += 24.0;
+        for pane in model::panes(self.host.displays.len()) {
+            rows.push((
+                Dest::Pane(pane),
+                Rect::from_min_size(pos2(side.left() + 10.0, y), vec2(SIDEBAR_W - 20.0, ROW_H)),
+            ));
+            y += ROW_H + ROW_GAP;
+        }
+
+        // The highlight slides to the current destination.
+        let current = if self.tab == Tab::Settings { Dest::Pane(self.pane) } else { Dest::Tab(self.tab) };
+        if let Some((_, target)) = rows.iter().find(|(d, _)| *d == current) {
+            let id = egui::Id::unique("fp_nav_y");
+            let jump = self.tab_pill.is_none() || self.reduce_motion;
+            let top = ctx.animate_value_with_time(id, target.top(), if jump { 0.0 } else { 0.22 });
+            self.tab_pill = Some((target.top(), target.height()));
+            let r = Rect::from_min_size(pos2(target.left(), top), target.size());
+            ui.painter().rect_filled(r, theme::R_ROW, tk.ink_a(0.11));
+            widgets::bead(ui.painter(), r, theme::R_ROW, 3.0, 0.55);
+        }
+
+        let mut hit = None;
+        for (dest, rect) in rows {
+            let (id, title, glyph, tint, badge) = match dest {
+                Dest::Tab(t) => {
+                    let (g, c) = tab_icon(t);
+                    (egui::Id::unique(("fp_tab", t as u8)), t.title(), g, c, t == Tab::Changelog && self.badge)
+                }
+                Dest::Pane(p) => (egui::Id::unique(("fp_nav", p as u8)), p.title(), p.glyph(), pane_tint(p), false),
             };
+            let resp = ui.interact(rect, id, Sense::click());
+            let selected = dest == current;
             if !selected && resp.hovered() {
-                ui.painter().rect_filled(rect, 15.0, tk.ink07());
+                ui.painter().rect_filled(rect, theme::R_ROW, tk.ink06());
             }
-            let text_pos = pos2(rect.left() + 11.0, rect.center().y - g.size().y / 2.0);
-            ui.painter().galley(text_pos, g.clone(), tk.ink().gamma_multiply(op));
+            let chip = Rect::from_center_size(pos2(rect.left() + 8.0 + 11.0, rect.center().y), vec2(22.0, 22.0));
+            widgets::icon_chip(ui.painter(), chip, tint, glyph);
+            let ink = tk.ink_a(if selected { 0.96 } else { 0.78 });
+            let font = if selected { theme::semibold(13.5) } else { widgets::font(13.5) };
+            let room = rect.width() - 40.0 - if badge { 30.0 } else { 10.0 };
+            let full_title = self.t(title).to_string();
+            let mut job = egui::text::LayoutJob::simple_singleline(full_title.clone(), font.clone(), ink);
+            job.wrap = egui::text::TextWrapping {
+                max_width: room,
+                max_rows: 1,
+                break_anywhere: true,
+                overflow_character: Some('…'),
+            };
+            let g = ui.painter().layout_job(job);
+            ui.painter().galley(pos2(rect.left() + 40.0, rect.center().y - g.size().y / 2.0), g, ink);
             if badge {
-                let c = pos2(rect.left() + 11.0 + g.size().x + 6.0 + 8.0, rect.center().y);
+                let c = pos2(rect.right() - 16.0, rect.center().y);
                 ui.painter().circle_filled(c, 8.0, tk.accent());
                 ui.painter().text(c, egui::Align2::CENTER_CENTER, "1", widgets::font(10.0), Color32::WHITE);
             }
-            if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                hit = Some(tab);
+            let natural = ui.painter().layout_no_wrap(full_title.clone(), font, ink).size().x;
+            let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+            let resp = if natural > room { resp.on_hover_text(full_title) } else { resp };
+            if resp.clicked() {
+                hit = Some(dest);
             }
         }
-        if let Some(t) = hit {
-            self.pick_tab(t);
+        match hit {
+            Some(Dest::Tab(t)) => self.pick_tab(t),
+            Some(Dest::Pane(p)) => {
+                self.pick_tab(Tab::Settings);
+                self.pane = p;
+            }
+            None => {}
         }
+
+        // Updates, at the foot of the sidebar.
+        let foot =
+            Rect::from_min_max(pos2(side.left() + 14.0, side.bottom() - 16.0 - 34.0), side.max - vec2(14.0, 16.0));
+        let mut foot_ui =
+            ui.new_child(UiBuilder::new().max_rect(foot).layout(egui::Layout::left_to_right(egui::Align::Center)));
+        foot_ui.set_clip_rect(side);
+        self.update_button(&mut foot_ui);
     }
 
     /// "Check for updates" with its 4 s status line (ui 2.3).
-    fn update_button(&mut self, ui: &mut Ui, row: Rect) {
+    fn update_button(&mut self, ui: &mut Ui) {
         let tk = self.tk;
         if let UpdateLine::UpToDate { at } | UpdateLine::Offline { at } = self.update
             && self.now - at >= UPDATE_RESULT_SHOWN
         {
             self.update = UpdateLine::Idle;
         }
-        let cell =
-            Rect::from_min_max(pos2(row.right() - 340.0, row.top() + 2.0), pos2(row.right() - 6.0, row.bottom() - 2.0));
-        let mut inner =
-            ui.new_child(UiBuilder::new().max_rect(cell).layout(egui::Layout::right_to_left(egui::Align::Center)));
-        let ui = &mut inner;
+        if matches!(self.update, UpdateLine::UpToDate { .. } | UpdateLine::Offline { .. }) {
+            // Nothing else repaints an idle window: come back to clear the line.
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
+        }
         match self.update.clone() {
             UpdateLine::Idle => {
                 if widgets::ghost_button(ui, &tk, self.t(fp_text::Key::SetCheckUpdates)).clicked() {
@@ -178,22 +286,23 @@ impl Shell {
                 }
             }
             UpdateLine::Checking => {
+                ui.add_space(6.0);
                 widgets::label(ui, self.t(fp_text::Key::UpdChecking), 12.0, tk.secondary());
             }
             UpdateLine::UpToDate { .. } => {
+                ui.add_space(6.0);
                 widgets::label(ui, &format!("\u{2713} {}", self.t(fp_text::Key::SetUpToDate)), 12.0, tk.secondary());
             }
             UpdateLine::Offline { .. } => {
-                if widgets::ghost_button(ui, &tk, self.t(fp_text::Key::SetCheckUpdates)).clicked() {
-                    self.update = UpdateLine::Checking;
-                    self.emit(UiAction::CheckUpdates);
-                }
+                // The warning replaces the button for its 4 seconds: both do
+                // not fit the sidebar in every language.
+                ui.add_space(6.0);
                 widgets::label(ui, self.t(fp_text::Key::UpdOffline), 12.0, theme::rgb(theme::WARNING));
             }
             UpdateLine::Available { version, url: _ } => {
                 let text = fp_text::update_available(self.lang, &version);
                 let st = widgets::PillStyle {
-                    height: 32.0,
+                    height: 30.0,
                     pad: 14.0,
                     size: 13.0,
                     fill: tk.accent(),
@@ -210,7 +319,38 @@ impl Shell {
     }
 }
 
-/// Own mascot art at `side` points high, for the header and pages.
+/// A soft pool of light: `color` at `c`, fading to nothing at `radius`.
+pub(crate) fn glow(p: &egui::Painter, c: egui::Pos2, radius: f32, color: Color32) {
+    const SEGMENTS: usize = 40;
+    const RINGS: usize = 6;
+    let [r, g, b, a] = color.to_srgba_unmultiplied();
+    let mut m = egui::Mesh::default();
+    m.colored_vertex(c, color);
+    // Rings with a smooth falloff: a two-stop fan shows as a cone.
+    for ring in 1..=RINGS {
+        let k = ring as f32 / RINGS as f32;
+        let alpha = (f32::from(a) * (1.0 - k).powi(2)).round() as u8;
+        for i in 0..SEGMENTS {
+            let t = i as f32 / SEGMENTS as f32 * std::f32::consts::TAU;
+            m.colored_vertex(c + vec2(t.cos(), t.sin()) * radius * k, Color32::from_rgba_unmultiplied(r, g, b, alpha));
+        }
+    }
+    let n = SEGMENTS as u32;
+    for i in 0..n {
+        m.add_triangle(0, 1 + i, 1 + (i + 1) % n);
+    }
+    for ring in 1..RINGS as u32 {
+        let (a0, b0) = (1 + (ring - 1) * n, 1 + ring * n);
+        for i in 0..n {
+            let j = (i + 1) % n;
+            m.add_triangle(a0 + i, b0 + i, b0 + j);
+            m.add_triangle(a0 + i, b0 + j, a0 + j);
+        }
+    }
+    p.add(egui::Shape::mesh(m));
+}
+
+/// Own mascot art at `side` points high, for the onboarding pages.
 pub(crate) fn mascot_pixmap(side: f64, scale: f32, waving: bool) -> Option<fp_paint::tiny_skia::Pixmap> {
     let w = (0.8 * side * f64::from(scale)).ceil().max(1.0) as u32;
     let h = (side * f64::from(scale)).ceil().max(1.0) as u32;

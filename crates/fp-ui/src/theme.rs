@@ -1,8 +1,11 @@
 //! Theme tokens (ui 2.4, core-app 2.9). Ink colours are black or white with
-//! the spec's alpha table; Home is always dark, onboarding light.
+//! the spec's alpha table. The look follows the system's glass language:
+//! neutral graphite surfaces, translucent panels with a lit edge, one corner
+//! radius per kind of element and the system's own typeface.
 
 use std::sync::Arc;
 
+use eframe::egui::epaint::text::VariationCoords;
 use eframe::egui::{Color32, Context, FontData, FontDefinitions, FontFamily, FontId, FontTweak};
 use fp_paint::brand;
 
@@ -21,13 +24,21 @@ pub fn rgb(rgb: u32) -> Color32 {
     rgb_a(rgb, 1.0)
 }
 
-pub const ACCENT: u32 = brand::ACCENT;
-pub const GREEN: u32 = 0x4CCC73;
+/// The system blue of a dark interface.
+pub const ACCENT: u32 = 0x0A84FF;
+pub const GREEN: u32 = 0x30D158;
 pub const ERROR_RED: u32 = 0xFF7366;
 pub const WARNING: u32 = 0xFF9400;
 pub const GRAY_GLYPH: u32 = 0x8E8E93;
 pub const NAVY: u32 = 0x172B54;
 pub const BADGE_RED: u32 = 0xCC2133;
+
+/// Corner radius of a group box, a popover or a sheet.
+pub const R_PANEL: f32 = 14.0;
+/// Corner radius of a picture tile.
+pub const R_TILE: f32 = 16.0;
+/// Corner radius of a row highlight (sidebar item, menu row).
+pub const R_ROW: f32 = 9.0;
 
 /// All colour tokens of one theme.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -84,18 +95,35 @@ impl Tokens {
     pub fn link(&self) -> Color32 {
         rgb(if self.dark { 0x409CFF } else { 0x0069D9 })
     }
+    /// A popover, menu or sheet.
     pub fn menu(&self) -> Color32 {
-        rgb(if self.dark { 0x1C263B } else { 0xF7F7FA })
+        rgb(if self.dark { 0x2A2B30 } else { 0xF6F6F8 })
     }
     pub fn window(&self) -> Color32 {
-        rgb(if self.dark { 0x0D1733 } else { 0xDBEDFF })
+        rgb(if self.dark { 0x18191D } else { 0xECECEF })
     }
-    /// Vertical sky gradient, top then bottom.
-    pub fn sky(&self) -> (Color32, Color32) {
-        if self.dark { (rgb(0x0D1733), rgb(0x123066)) } else { (rgb(0xF2FAFF), rgb(0xC2DEFC)) }
+    /// Vertical gradient of the window's content area, top then bottom.
+    pub fn backdrop(&self) -> (Color32, Color32) {
+        if self.dark { (rgb(0x1E1F24), rgb(0x141518)) } else { (rgb(0xF5F5F7), rgb(0xE8E8EC)) }
+    }
+    /// The sidebar where nothing blurs the desktop behind it.
+    pub fn sidebar(&self) -> Color32 {
+        rgb(if self.dark { 0x222328 } else { 0xE3E3E8 })
+    }
+    /// Tint over the system's glass where it does (see `HostInfo::backdrop`).
+    pub fn sidebar_tint(&self) -> Color32 {
+        if self.dark { rgb_a(0x16171C, 0.46) } else { rgb_a(0xF2F2F5, 0.50) }
+    }
+    /// A group box: a faint pane lifted off the backdrop.
+    pub fn surface(&self) -> Color32 {
+        if self.dark { rgb_a(0xFFFFFF, 0.055) } else { rgb_a(0xFFFFFF, 0.72) }
+    }
+    /// The 1 px edge of a pane and the line between its rows.
+    pub fn hairline(&self) -> Color32 {
+        self.ink_a(if self.dark { 0.09 } else { 0.10 })
     }
     pub fn accent(&self) -> Color32 {
-        rgb(ACCENT)
+        rgb(if self.dark { ACCENT } else { 0x007AFF })
     }
 }
 
@@ -111,6 +139,22 @@ pub const BOLD_FAMILY: &str = "bold";
 pub fn bold(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name(BOLD_FAMILY.into()))
 }
+
+/// Name of the semibold family: titles of pages, groups and selected items.
+pub const SEMI_FAMILY: &str = "semibold";
+
+/// Font id of a Semibold text of `size`.
+pub fn semibold(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name(SEMI_FAMILY.into()))
+}
+
+/// The system's interface typeface where it is one variable font file
+/// (macOS: San Francisco). Its weight and optical size are picked per family.
+const SYSTEM_VARIABLE: &[&str] = &["/System/Library/Fonts/SFNS.ttf"];
+
+/// Regular and semibold interface faces elsewhere, tried in order.
+const SYSTEM_REGULAR: &[&str] = &["C:/Windows/Fonts/segoeui.ttf"];
+const SYSTEM_SEMIBOLD: &[&str] = &["C:/Windows/Fonts/seguisb.ttf"];
 
 /// Bold faces tried in order; the first readable one is registered.
 const BOLD_FACES: &[&str] = &[
@@ -203,15 +247,40 @@ pub fn font_definitions(bold_face: Option<FontBytes>, cjk_bold: Vec<(String, Fon
         fonts.font_data.insert("bold-face".into(), Arc::new(FontData::from_blob(bytes, 0)));
         chain.insert(0, "bold-face".into());
     }
+    fonts.families.insert(FontFamily::Name(SEMI_FAMILY.into()), chain.clone());
     fonts.families.insert(FontFamily::Name(BOLD_FAMILY.into()), chain);
     fonts
 }
 
-/// Register the bold family on `ctx`.
+/// Puts the face `name` (the file `bytes`, at `coords` when it is a
+/// variable font) in front of `family`.
+fn lead(fonts: &mut FontDefinitions, family: FontFamily, name: &str, bytes: &FontBytes, coords: &[(&[u8; 4], f32)]) {
+    let tweak = FontTweak { coords: VariationCoords::new(coords.iter().copied()), ..FontTweak::default() };
+    fonts.font_data.insert(name.to_string(), Arc::new(FontData::from_blob(bytes.clone(), 0).tweak(tweak)));
+    fonts.families.entry(family).or_default().insert(0, name.to_string());
+}
+
+/// Register the bold and semibold families on `ctx`, and the system's
+/// interface typeface in front of all three where there is one.
 pub fn install_fonts(ctx: &Context) {
     let face = BOLD_FACES.iter().find_map(|p| font_file(p));
     let cjk = CJK_BOLD_FACES.iter().filter_map(|(n, p)| font_file(p).map(|b| ((*n).to_string(), b))).collect();
-    ctx.set_fonts(font_definitions(face, cjk));
+    let mut fonts = font_definitions(face, cjk);
+    let (semi, bold) = (FontFamily::Name(SEMI_FAMILY.into()), FontFamily::Name(BOLD_FAMILY.into()));
+    if let Some(sf) = SYSTEM_VARIABLE.iter().find_map(|p| font_file(p)) {
+        // Text sizes take the small optical size, headings the display one.
+        lead(&mut fonts, FontFamily::Proportional, "ui", &sf, &[(b"wght", 400.0), (b"opsz", 17.0)]);
+        lead(&mut fonts, semi, "ui-semibold", &sf, &[(b"wght", 590.0), (b"opsz", 17.0)]);
+        lead(&mut fonts, bold, "ui-bold", &sf, &[(b"wght", 700.0), (b"opsz", 28.0)]);
+    } else {
+        if let Some(f) = SYSTEM_REGULAR.iter().find_map(|p| font_file(p)) {
+            lead(&mut fonts, FontFamily::Proportional, "ui", &f, &[]);
+        }
+        if let Some(f) = SYSTEM_SEMIBOLD.iter().find_map(|p| font_file(p)) {
+            lead(&mut fonts, semi, "ui-semibold", &f, &[]);
+        }
+    }
+    ctx.set_fonts(fonts);
 }
 
 /// Line height of a text of `size`: `ceil(size * 1.22)`.
@@ -271,6 +340,9 @@ mod tests {
         let without = font_definitions(None, vec![]);
         assert!(!without.families[&FontFamily::Name(BOLD_FAMILY.into())].is_empty());
         assert_eq!(bold(32.0).family, FontFamily::Name(BOLD_FAMILY.into()));
+        // The semibold family always exists, with the bold chain as a stand-in.
+        assert_eq!(with.families[&FontFamily::Name(SEMI_FAMILY.into())], *chain);
+        assert_eq!(semibold(13.0).family, FontFamily::Name(SEMI_FAMILY.into()));
     }
 
     #[test]
@@ -301,13 +373,16 @@ mod tests {
         let l = Tokens::new(false);
         assert_eq!(d.link(), rgb(0x409CFF));
         assert_eq!(l.link(), rgb(0x0069D9));
-        assert_eq!(d.menu(), rgb(0x1C263B));
-        assert_eq!(l.menu(), rgb(0xF7F7FA));
-        assert_eq!(d.window(), rgb(0x0D1733));
-        assert_eq!(l.window(), rgb(0xDBEDFF));
-        assert_eq!(d.sky(), (rgb(0x0D1733), rgb(0x123066)));
-        assert_eq!(l.sky(), (rgb(0xF2FAFF), rgb(0xC2DEFC)));
-        assert_eq!(d.accent(), rgb(0x1F70E0));
+        assert_eq!(d.menu(), rgb(0x2A2B30));
+        assert_eq!(l.menu(), rgb(0xF6F6F8));
+        assert_eq!(d.window(), rgb(0x18191D));
+        assert_eq!(l.window(), rgb(0xECECEF));
+        assert_eq!(d.backdrop(), (rgb(0x1E1F24), rgb(0x141518)));
+        assert_eq!(l.backdrop(), (rgb(0xF5F5F7), rgb(0xE8E8EC)));
+        assert_eq!(d.accent(), rgb(0x0A84FF));
+        assert_eq!(l.accent(), rgb(0x007AFF));
+        // Translucent tokens stay translucent.
+        assert!(d.surface().a() < 32 && d.hairline().a() < 32 && d.sidebar_tint().a() < 160);
         assert_eq!(snow_day(), (rgb(0xDBEDFF), rgb(0x8CBDFA)));
         assert_eq!(line_height(11.0), 14.0);
         assert_eq!(line_height(13.0), 16.0);

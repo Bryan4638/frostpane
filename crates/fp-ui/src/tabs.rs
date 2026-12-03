@@ -8,7 +8,7 @@ use crate::shell::{Shell, TimeCard, UiAction};
 use crate::theme;
 use crate::wallpapers::{self, WallAction};
 use crate::widgets;
-use eframe::egui::{self, Color32, Rect, Sense, Ui, UiBuilder, pos2, vec2};
+use eframe::egui::{self, Color32, Rect, Sense, Ui, pos2, vec2};
 use fp_core::effect::EffectKind;
 use fp_core::settings::Weathers;
 use fp_paint::IconName;
@@ -18,8 +18,8 @@ use fp_sources::daynight::Slot;
 pub const GRID_GAP: (f32, f32) = (16.0, 18.0);
 /// Time card content width (ui 3.2).
 pub const TIME_CARD_W: f32 = 502.0;
-/// Top of the page body below the header, tab row and divider (ui 2.1).
-const BODY_TOP: f32 = 123.0;
+/// Top of the page body below the header (ui 2.1).
+const BODY_TOP: f32 = crate::home::HEADER_H;
 
 /// Darkening of a time-of-day still when no picture file exists: alpha of
 /// a night-blue overlay by slot.
@@ -80,21 +80,13 @@ pub fn visible_rows(section: usize, has_battery: bool) -> Vec<usize> {
     SECTIONS[section].clone().filter(|i| has_battery || *i != BATTERY_ROW).collect()
 }
 
-/// Fixed-height text row: the glyph box is centred in `h`, so a CJK fallback
-/// font with a taller line box cannot push the rows below it.
-fn fixed_row(ui: &mut Ui, text: &str, size: f32, color: Color32, h: f32) {
-    let g = ui.painter().layout_no_wrap(text.to_string(), widgets::font(size), color);
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::hover());
-    ui.painter().galley(pos2(rect.left(), rect.center().y - g.size().y / 2.0), g, color);
-}
-
 /// A platform notice: an info glyph and wrapped text on a faint rounded card
 /// as wide as the column.
 fn notice(ui: &mut Ui, tk: &theme::Tokens, text: &str) {
     egui::Frame::new()
-        .fill(tk.ink06())
-        .stroke(egui::Stroke::new(1.0, tk.ink10()))
-        .corner_radius(10.0)
+        .fill(tk.surface())
+        .stroke(egui::Stroke::new(1.0, tk.hairline()))
+        .corner_radius(theme::R_PANEL)
         .inner_margin(egui::Margin { left: 14, right: 14, top: 10, bottom: 10 })
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -113,17 +105,6 @@ fn notice(ui: &mut Ui, tk: &theme::Tokens, text: &str) {
         });
 }
 
-/// Fade the scroll viewport's last rows into the sky so rows cut by the
-/// window bottom read as "more below" instead of a hard cut.
-fn bottom_fade(ui: &Ui, tk: &theme::Tokens) {
-    let clip = ui.clip_rect();
-    let h = 30.0_f32.min(clip.height());
-    let band = Rect::from_min_max(pos2(clip.left(), clip.bottom() - h), clip.max);
-    let id = egui::LayerId::new(egui::Order::Middle, egui::Id::NULL.with("fp_bottom_fade"));
-    let sky = tk.sky().1;
-    art::gradient(&ui.ctx().layer_painter(id), band, Color32::TRANSPARENT, sky.gamma_multiply(0.92));
-}
-
 impl Shell {
     // ---- Effects (ui 3.1) ----
 
@@ -131,15 +112,8 @@ impl Shell {
         let tk = self.tk;
         let s = &w.settings;
         let width = ui.available_width();
-        let top = ui.cursor().top();
-        if matches!(self.lang, fp_core::effect::Lang::Ja | fp_core::effect::Lang::Ko) {
-            // CJK glyphs have no small caps; 11 pt reads smaller than the line below.
-            fixed_row(ui, self.t(fp_text::Key::PickTitle), 13.0, tk.secondary(), 16.0);
-        } else {
-            fixed_row(ui, &fp_text::upper(self.lang, self.t(fp_text::Key::PickTitle)), 11.0, tk.secondary(), 16.0);
-        }
-        ui.add_space(4.0);
-        fixed_row(ui, self.t(fp_text::Key::PickLine), 12.0, tk.secondary(), 16.0);
+        // The page title is in the header; this is the line under it.
+        widgets::wrapped(ui, self.t(fp_text::Key::PickLine), 13.0, tk.secondary());
         let notes = self.host.notices.keys();
         if !notes.is_empty() {
             ui.add_space(12.0);
@@ -148,15 +122,7 @@ impl Shell {
                 ui.add_space(6.0);
             }
         }
-        if w.weather_on() {
-            let r = Rect::from_min_size(pos2(ui.max_rect().right() - 220.0, top - 11.0), vec2(220.0, 36.0));
-            let mut inner =
-                ui.new_child(UiBuilder::new().max_rect(r).layout(egui::Layout::right_to_left(egui::Align::Min)));
-            if widgets::quiet_button(&mut inner, &tk, self.t(fp_text::Key::TurnOffEffects), 36.0, true).clicked() {
-                self.emit(UiAction::Tray(TrayAction::Off));
-            }
-        }
-        ui.add_space(14.0);
+        ui.add_space(16.0);
         let cw = widgets::cell_width(width, 3, GRID_GAP.0);
         let ctx = ui.ctx().clone();
         for row in EffectKind::ALL.chunks(3) {
@@ -173,7 +139,9 @@ impl Shell {
                         let icon = self.tex.icon(&ctx, icon_for(e), 0xFFFFFF, (34.0 * ctx.pixels_per_point()) as u32);
                         let resp = widgets::tile(ui, &tk, cw, 1.6, active, |ui, rect| {
                             if let Some(t) = &tex {
-                                egui::Image::new((t.id(), rect.size())).corner_radius(12.0).paint_at(ui, rect);
+                                egui::Image::new((t.id(), rect.size()))
+                                    .corner_radius(widgets::tile_radius(rect))
+                                    .paint_at(ui, rect);
                             }
                             if let Some(i) = &icon {
                                 let r = Rect::from_center_size(rect.center(), vec2(34.0, 34.0));
@@ -194,10 +162,10 @@ impl Shell {
                         if resp.clicked() {
                             self.emit(UiAction::Tray(TrayAction::Toggle(e)));
                         }
-                        ui.add_space(6.0);
+                        ui.add_space(9.0);
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 6.0;
-                            widgets::label(ui, fp_text::effect(self.lang, e), 13.0, tk.ink());
+                            widgets::label_bold(ui, fp_text::effect(self.lang, e), 13.5, tk.ink());
                             if active {
                                 widgets::on_badge(ui, &tk, self.t(fp_text::Key::OnBadge));
                             }
@@ -226,9 +194,6 @@ impl Shell {
             });
             ui.add_space(GRID_GAP.1);
         }
-        // Clear the decorative hill strip so the last row scrolls fully free.
-        ui.add_space(40.0);
-        bottom_fade(ui, &tk);
     }
 
     // ---- Wallpapers (ui 3.2) ----
@@ -275,11 +240,8 @@ impl Shell {
                     self.emit(UiAction::OpenWallpapersFolder);
                 }
             });
-            bottom_fade(ui, &tk);
             return;
         }
-        widgets::section_title(ui, &tk, self.lang, self.t(fp_text::Key::WallpapersTitle));
-        ui.add_space(14.0);
         // The desktop cannot change the wallpaper: show the packs, no switcher.
         let can_set = self.host.wallpaper_supported;
         if !can_set {
@@ -304,7 +266,9 @@ impl Shell {
                         let ringed = can_set && self.picked.ring(p.id);
                         let resp = widgets::tile(ui, &tk, cw, 1.6, ringed, |ui, rect| {
                             if let Some(t) = &tex {
-                                egui::Image::new((t.id(), rect.size())).corner_radius(12.0).paint_at(ui, rect);
+                                egui::Image::new((t.id(), rect.size()))
+                                    .corner_radius(widgets::tile_radius(rect))
+                                    .paint_at(ui, rect);
                             }
                         });
                         let tile_rect = resp.rect;
@@ -315,9 +279,9 @@ impl Shell {
                         if can_set && resp.clicked() && !pill_hit {
                             self.emit(UiAction::Wallpaper(WallAction::Main { pack: p.id.to_string() }));
                         }
-                        ui.add_space(6.0);
+                        ui.add_space(9.0);
                         ui.horizontal(|ui| {
-                            widgets::label(ui, fp_text::wallpaper_name(self.lang, p.effect), 13.0, tk.ink());
+                            widgets::label_bold(ui, fp_text::wallpaper_name(self.lang, p.effect), 13.5, tk.ink());
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 let text = fp_text::with_weather(self.lang, p.effect);
                                 if can_set && widgets::link_button(ui, tk.link(), &text, 12.5).clicked() {
@@ -333,8 +297,6 @@ impl Shell {
             });
             ui.add_space(GRID_GAP.1);
         }
-        ui.add_space(40.0);
-        bottom_fade(ui, &tk);
     }
 
     /// The day-and-night pill at a tile's bottom right; true when clicked.
@@ -343,12 +305,13 @@ impl Shell {
         let label = self.t(fp_text::Key::DayNightLabel);
         let g = ui.painter().layout_no_wrap(label.to_string(), widgets::font(11.0), Color32::WHITE);
         let size = vec2(g.size().x + 9.0 * 2.0 + 14.0 + 10.0 + 10.0 + 4.0, 24.0);
-        let rect = Rect::from_min_size(pos2(tile.right() - 8.0 - size.x, tile.bottom() - 8.0 - size.y), size);
+        let rect = Rect::from_min_size(pos2(tile.right() - 10.0 - size.x, tile.bottom() - 10.0 - size.y), size);
         let resp = ui.interact(rect, egui::Id::unique(("fp_daypill", pack)), Sense::click());
         let accent = self.picked.pill_accent(pack);
-        let bg = if accent { tk.accent() } else { Color32::from_rgba_unmultiplied(14, 20, 36, 214) };
+        let bg = if accent { tk.accent() } else { Color32::from_rgba_unmultiplied(22, 23, 28, 190) };
         let bg = if resp.is_pointer_button_down_on() { bg.gamma_multiply(0.75) } else { bg };
         ui.painter().rect_filled(rect, 12.0, bg);
+        widgets::bead(ui.painter(), rect, 12.0, 3.0, 0.8);
         widgets::glyph(ui.painter(), Glyph::Sun, pos2(rect.left() + 9.0 + 6.0, rect.center().y), 12.0, Color32::WHITE);
         ui.painter().galley(
             pos2(rect.left() + 9.0 + 12.0 + 5.0, rect.center().y - g.size().y / 2.0),
@@ -375,8 +338,8 @@ impl Shell {
                     egui::Frame::new()
                         .fill(tk.menu())
                         .stroke(egui::Stroke::new(1.0, tk.ink16()))
-                        .corner_radius(8.0)
-                        .inner_margin(egui::Margin::symmetric(8, 6))
+                        .corner_radius(10.0)
+                        .inner_margin(egui::Margin::symmetric(10, 7))
                         .show(ui, |ui| {
                             ui.set_max_width(240.0);
                             ui.add(
@@ -403,7 +366,7 @@ impl Shell {
         let tk = self.tk;
         let screen = ctx.content_rect();
         let width = TIME_CARD_W + 32.0;
-        let x = card.anchor.x.max(screen.left() + 8.0).min(screen.right() - width - 8.0);
+        let x = card.anchor.x.max(screen.left() + crate::home::SIDEBAR_W + 8.0).min(screen.right() - width - 8.0);
         let mut close = false;
         let on = self.picked.cycle_on(paper.id);
         let current = wallpapers::current_slot(self.wall.local_minutes());
@@ -426,53 +389,58 @@ impl Shell {
         let area = egui::Area::new(card_id).order(egui::Order::Foreground).fixed_pos(pos2(x, y)).show(ctx, |ui| {
             egui::Frame::new()
                 .fill(tk.menu())
-                .corner_radius(14.0)
-                .stroke(egui::Stroke::new(1.0, tk.ink10()))
-                .shadow(egui::Shadow { offset: [0, 8], blur: 18, spread: 0, color: Color32::from_black_alpha(90) })
+                .corner_radius(18.0)
+                .shadow(egui::Shadow { offset: [0, 10], blur: 28, spread: 0, color: Color32::from_black_alpha(110) })
                 .inner_margin(16.0)
                 .show(ui, |ui| {
                     ui.set_width(TIME_CARD_W);
-                    widgets::wrapped_bold(ui, fp_text::wallpaper_name(self.lang, paper.effect), 13.0, tk.ink());
-                    ui.add_space(8.0);
+                    widgets::wrapped_bold(ui, fp_text::wallpaper_name(self.lang, paper.effect), 14.0, tk.ink());
+                    ui.add_space(10.0);
                     // Banner.
-                    egui::Frame::new().fill(tk.ink06()).corner_radius(12.0).inner_margin(10.0).show(ui, |ui| {
-                        ui.set_width(TIME_CARD_W - 20.0);
-                        ui.horizontal(|ui| {
-                            widgets::glyph(
-                                ui.painter(),
-                                Glyph::Sun,
-                                ui.cursor().left_top() + vec2(9.0, 9.0),
-                                18.0,
-                                tk.accent(),
-                            );
-                            ui.add_space(28.0);
-                            ui.vertical(|ui| {
-                                ui.set_width(TIME_CARD_W - 200.0);
-                                widgets::label(ui, self.t(fp_text::Key::ChangesWithDay), 13.0, tk.ink());
-                                ui.add_space(2.0);
-                                widgets::wrapped(ui, self.t(fp_text::Key::DayNightHelp), 11.0, tk.secondary());
-                            });
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                if on {
-                                    if widgets::quiet_button(ui, &tk, self.t(fp_text::Key::TurnOff), 36.0, true)
+                    egui::Frame::new().fill(tk.ink06()).corner_radius(theme::R_PANEL).inner_margin(10.0).show(
+                        ui,
+                        |ui| {
+                            ui.set_width(TIME_CARD_W - 20.0);
+                            ui.horizontal(|ui| {
+                                widgets::glyph(
+                                    ui.painter(),
+                                    Glyph::Sun,
+                                    ui.cursor().left_top() + vec2(9.0, 9.0),
+                                    18.0,
+                                    tk.accent(),
+                                );
+                                ui.add_space(28.0);
+                                ui.vertical(|ui| {
+                                    ui.set_width(TIME_CARD_W - 200.0);
+                                    widgets::label(ui, self.t(fp_text::Key::ChangesWithDay), 13.0, tk.ink());
+                                    ui.add_space(2.0);
+                                    widgets::wrapped(ui, self.t(fp_text::Key::DayNightHelp), 11.0, tk.secondary());
+                                });
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                    if on {
+                                        if widgets::quiet_button(ui, &tk, self.t(fp_text::Key::TurnOff), 36.0, true)
+                                            .clicked()
+                                        {
+                                            self.emit(UiAction::Wallpaper(WallAction::TurnOff {
+                                                pack: paper.id.to_string(),
+                                                slot: current,
+                                            }));
+                                            close = true;
+                                        }
+                                    } else if widgets::primary_button(ui, &tk, self.t(fp_text::Key::TurnOn), true)
                                         .clicked()
                                     {
-                                        self.emit(UiAction::Wallpaper(WallAction::TurnOff {
+                                        self.emit(UiAction::Wallpaper(WallAction::TurnOn {
                                             pack: paper.id.to_string(),
-                                            slot: current,
                                         }));
                                         close = true;
                                     }
-                                } else if widgets::primary_button(ui, &tk, self.t(fp_text::Key::TurnOn), true).clicked()
-                                {
-                                    self.emit(UiAction::Wallpaper(WallAction::TurnOn { pack: paper.id.to_string() }));
-                                    close = true;
-                                }
+                                });
                             });
-                        });
-                    });
+                        },
+                    );
                     ui.add_space(12.0);
-                    widgets::section_title(ui, &tk, self.lang, self.t(fp_text::Key::OrPickTime));
+                    widgets::section_title(ui, &tk, self.t(fp_text::Key::OrPickTime));
                     ui.add_space(10.0);
                     let cw = widgets::cell_width(TIME_CARD_W, 4, 10.0);
                     for (r, row) in wallpapers::times().chunks(4).enumerate() {
@@ -494,13 +462,13 @@ impl Shell {
                                     let resp = widgets::tile(ui, &tk, cw, 2.0, ringed, |ui, rect| {
                                         if let Some(t) = &tex {
                                             egui::Image::new((t.id(), rect.size()))
-                                                .corner_radius(12.0)
+                                                .corner_radius(widgets::tile_radius(rect))
                                                 .paint_at(ui, rect);
                                         }
                                         if shade > 0 {
                                             ui.painter().rect_filled(
                                                 rect,
-                                                12.0,
+                                                widgets::tile_radius(rect),
                                                 Color32::from_rgba_unmultiplied(8, 14, 40, shade),
                                             );
                                         }
@@ -544,6 +512,7 @@ impl Shell {
                     }
                 });
         });
+        widgets::bead(&ctx.layer_painter(area.response.layer_id), area.response.rect, 18.0, 5.0, 0.7);
         let outside = ctx.input(|i| i.pointer.any_pressed())
             && !ctx.input(|i| i.pointer.interact_pos()).is_some_and(|p| area.response.rect.contains(p))
             && self.now - card.opened > 0.2;
@@ -560,7 +529,7 @@ impl Shell {
         let titles = [fp_text::Key::HowStart, fp_text::Key::HowPlay, fp_text::Key::HowYours];
         for (si, key) in titles.into_iter().enumerate() {
             ui.horizontal(|ui| {
-                widgets::section_title(ui, &tk, self.lang, self.t(key));
+                widgets::section_title(ui, &tk, self.t(key));
                 if si == 1 {
                     ui.add_space(8.0);
                     widgets::label(ui, self.t(fp_text::Key::HowPlayNote), 12.0, tk.secondary());
@@ -568,36 +537,31 @@ impl Shell {
             });
             ui.add_space(10.0);
             let rows = visible_rows(si, self.host.has_battery);
-            egui::Frame::new().fill(tk.menu()).corner_radius(12.0).stroke(egui::Stroke::new(1.0, tk.ink06())).show(
-                ui,
-                |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.spacing_mut().item_spacing.y = 0.0;
-                    for (n, &i) in rows.iter().enumerate() {
-                        if n > 0 {
-                            ui.horizontal(|ui| {
-                                ui.add_space(58.0);
-                                widgets::divider(ui, tk.divider());
-                            });
-                        }
-                        self.guide_row(ui, &ctx, i);
+            widgets::group(ui, &tk, |ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                for (n, &i) in rows.iter().enumerate() {
+                    if n > 0 {
+                        ui.horizontal(|ui| {
+                            ui.add_space(60.0);
+                            widgets::divider(ui, tk.hairline());
+                        });
                     }
-                },
-            );
+                    self.guide_row(ui, &ctx, i);
+                }
+            });
             ui.add_space(22.0);
         }
-        ui.add_space(40.0);
-        bottom_fade(ui, &tk);
     }
 
     fn guide_row(&mut self, ui: &mut Ui, ctx: &egui::Context, i: usize) {
         let tk = self.tk;
         let g = GUIDE[i];
         let (title, line) = fp_text::how_tip(self.lang, i);
-        egui::Frame::new().inner_margin(egui::Margin { left: 14, right: 14, top: 12, bottom: 12 }).show(ui, |ui| {
+        egui::Frame::new().inner_margin(egui::Margin { left: 16, right: 16, top: 12, bottom: 12 }).show(ui, |ui| {
             ui.horizontal_top(|ui| {
                 let (badge, _) = ui.allocate_exact_size(vec2(30.0, 30.0), Sense::hover());
-                ui.painter().rect_filled(badge, 8.0, theme::rgb_a(g.color, 0.14));
+                ui.painter().rect_filled(badge, 9.0, theme::rgb_a(g.color, 0.18));
+                widgets::bead(ui.painter(), badge, 9.0, 2.0, 0.5);
                 match g.icon {
                     GuideIcon::Named(n) => {
                         let px = (18.0 * ctx.pixels_per_point()).ceil() as u32;
@@ -616,7 +580,7 @@ impl Shell {
                 let right = if g.in_tray { 110.0 } else { 0.0 };
                 ui.vertical(|ui| {
                     ui.set_width((ui.available_width() - right - 14.0).max(100.0));
-                    widgets::label(ui, title, 13.0, tk.ink());
+                    widgets::wrapped(ui, title, 13.5, tk.ink());
                     ui.add_space(3.0);
                     widgets::wrapped(ui, line, 12.0, tk.secondary());
                     if g.in_tray && self.pointer_warning {
@@ -656,48 +620,43 @@ impl Shell {
                 + 14.0
                 + 10.0;
             ui.horizontal(|ui| {
-                widgets::label(ui, r.number, 15.0, tk.ink());
-                ui.add_space(8.0);
+                ui.spacing_mut().item_spacing.x = 8.0;
+                widgets::label_bold(ui, r.number, 15.0, tk.ink());
                 widgets::label(ui, &fp_text::format_date(self.lang, r.date), 12.0, tk.secondary());
             });
             ui.add_space(10.0);
-            egui::Frame::new().fill(tk.ink06()).corner_radius(12.0).stroke(egui::Stroke::new(1.0, tk.ink10())).show(
-                ui,
-                |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.spacing_mut().item_spacing.y = 0.0;
-                    for (n, c) in rows.into_iter().enumerate() {
-                        if n > 0 {
-                            ui.horizontal(|ui| {
-                                ui.add_space(14.0);
-                                widgets::divider(ui, tk.divider());
-                            });
-                        }
-                        egui::Frame::new()
-                            .inner_margin(egui::Margin { left: 14, right: 14, top: 11, bottom: 11 })
-                            .show(ui, |ui| {
-                                ui.horizontal_top(|ui| {
-                                    let (cell, _) = ui.allocate_exact_size(vec2(col_w, 18.0), Sense::hover());
-                                    let label = c.kind.label(self.lang);
-                                    let col = theme::rgb(c.kind.color());
-                                    let g = ui.painter().layout_no_wrap(label.to_string(), widgets::font(10.0), col);
-                                    let pill = Rect::from_min_size(cell.min, g.size() + vec2(14.0, 6.0));
-                                    ui.painter().rect_filled(pill, 9.0, theme::rgb_a(c.kind.color(), 0.16));
-                                    ui.painter().galley(pill.center() - g.size() / 2.0, g, col);
-                                    ui.vertical(|ui| {
-                                        ui.set_width(ui.available_width());
-                                        ui.add_space(1.0);
-                                        widgets::wrapped(ui, c.text(self.lang), 13.0, tk.ink());
-                                    });
+            widgets::group(ui, &tk, |ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                for (n, c) in rows.into_iter().enumerate() {
+                    if n > 0 {
+                        ui.horizontal(|ui| {
+                            ui.add_space(16.0);
+                            widgets::divider(ui, tk.hairline());
+                        });
+                    }
+                    egui::Frame::new().inner_margin(egui::Margin { left: 16, right: 16, top: 11, bottom: 11 }).show(
+                        ui,
+                        |ui| {
+                            ui.horizontal_top(|ui| {
+                                let (cell, _) = ui.allocate_exact_size(vec2(col_w, 18.0), Sense::hover());
+                                let label = c.kind.label(self.lang);
+                                let col = theme::rgb(c.kind.color());
+                                let g = ui.painter().layout_no_wrap(label.to_string(), widgets::font(10.0), col);
+                                let pill = Rect::from_min_size(cell.min, g.size() + vec2(14.0, 6.0));
+                                ui.painter().rect_filled(pill, 9.0, theme::rgb_a(c.kind.color(), 0.16));
+                                ui.painter().galley(pill.center() - g.size() / 2.0, g, col);
+                                ui.vertical(|ui| {
+                                    ui.set_width(ui.available_width());
+                                    ui.add_space(1.0);
+                                    widgets::wrapped(ui, c.text(self.lang), 13.0, tk.ink());
                                 });
                             });
-                    }
-                },
-            );
+                        },
+                    );
+                }
+            });
             ui.add_space(22.0);
         }
-        ui.add_space(40.0);
-        bottom_fade(ui, &tk);
     }
 }
 

@@ -53,6 +53,19 @@ pub trait Services: Platform + Shell + SystemEvents + Driver {}
 
 impl<T: Platform + Shell + SystemEvents + Driver> Services for T {}
 
+/// The glass pane of one popup card inside its window ([`Shell::card_glass`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct CardGlass {
+    /// Title of the card's window: how the platform finds it.
+    pub window: String,
+    /// The pane in window points from the window's top-left corner:
+    /// x, y, width, height.
+    pub rect: [f64; 4],
+    pub radius: f64,
+    /// The card's fade, 0 to 1.
+    pub opacity: f64,
+}
+
 /// What a session cannot do (shown as notices; porting design section 7).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Limits {
@@ -246,6 +259,15 @@ pub struct WallpaperScreen {
 /// return values say what happened (core-app 2.10, 2.15, 2.6; desktop-native 3.12;
 /// weather-sources 2.5).
 pub trait Shell {
+    /// The platform draws the material of the popup cards itself (macOS:
+    /// glass that shows what is behind the window); the cards then only tint
+    /// it. See [`Shell::card_glass`].
+    fn has_card_glass(&self) -> bool {
+        false
+    }
+    /// Puts the material behind every open card. Called after the cards
+    /// were shown, with each glass pane on screen.
+    fn card_glass(&self, _panes: &[CardGlass]) {}
     /// Opens `https:` and `ms-settings:` links; everything else is ignored.
     fn open_url(&self, url: &str);
     /// Run value present and not disabled in Windows.

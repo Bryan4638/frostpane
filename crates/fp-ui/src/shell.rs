@@ -3,7 +3,7 @@
 //! and `onboard`.
 
 use crate::TrayAction;
-use crate::art::{self, Textures};
+use crate::art::Textures;
 use crate::cardmodel::{CitySearch, city_label};
 use crate::model::{self, DisplayInfo, Glyph, Pane, Screen, Tab};
 use crate::onboarding;
@@ -42,6 +42,9 @@ pub struct HostInfo {
     pub seen_changelog: Option<String>,
     /// Draw our own caption buttons (window has no native decorations).
     pub custom_chrome: bool,
+    /// The host draws the system's glass behind the window where the UI
+    /// asks for it ([`Shell::glass_pane`]); the window is transparent there.
+    pub backdrop: bool,
     pub decoder: Option<Decoder>,
     /// Monitor work areas in logical points (work rect / monitor scale), primary first.
     pub work_areas: Vec<Rect>,
@@ -100,6 +103,7 @@ impl Default for HostInfo {
             issues_url: "https://github.com/duruer/frostpane/issues".to_string(),
             seen_changelog: None,
             custom_chrome: true,
+            backdrop: false,
             decoder: None,
             work_areas: Vec::new(),
             notices: Notices::default(),
@@ -225,14 +229,13 @@ pub struct Shell {
     /// resizable, so any other size is drift (see [`Shell::keep_size`]).
     pub(crate) fitted: Option<(f32, f32)>,
     pub(crate) badge: bool,
+    /// Where the sidebar highlight last went (top, height); None before
+    /// the first frame, which places it without sliding.
     pub(crate) tab_pill: Option<(f32, f32)>,
-    pub(crate) groundlife: art::Animated,
-    /// Egui time the ground animation (re)started; None until shown.
-    pub(crate) ground_started: Option<f64>,
-    /// Egui time the ground was last drawn (detects hidden gaps).
-    pub(crate) ground_seen: f64,
-    /// OS animations off: ground life is drawn once, settled.
+    /// OS animations off: the sidebar highlight jumps instead of sliding.
     pub(crate) reduce_motion: bool,
+    /// The part of the window that is glass this frame (window points).
+    pub(crate) glass: Option<Rect>,
 }
 
 /// Note under the open-at-login row.
@@ -275,10 +278,8 @@ impl Shell {
             fitted: None,
             badge,
             tab_pill: None,
-            groundlife: art::Animated::default(),
-            ground_started: None,
-            ground_seen: 0.0,
             reduce_motion: false,
+            glass: None,
         }
     }
 
@@ -298,6 +299,13 @@ impl Shell {
 
     pub fn host(&self) -> &HostInfo {
         &self.host
+    }
+
+    /// The part of the window the last frame left to the system's glass
+    /// (window points from the top-left corner); None when there is none or
+    /// the host draws no backdrop.
+    pub fn glass_pane(&self) -> Option<Rect> {
+        self.glass
     }
 
     /// Show a toast (ui 3.7) at time `now` (egui time).
@@ -406,6 +414,7 @@ impl Shell {
         self.lang_popup = None;
         self.sheet = None;
         self.screen = None;
+        self.glass = None;
         out
     }
 
@@ -468,6 +477,7 @@ impl Shell {
         }
         self.keep_size(&ctx, screen);
         self.tk = Tokens::new(model::screen_is_dark(screen));
+        self.glass = None;
         // Ctrl+W hides, Ctrl+Q quits (exactly Ctrl held).
         let (w_key, q_key) = ctx.input(|i| {
             let only = i.modifiers.command_only();
@@ -479,8 +489,9 @@ impl Shell {
         if q_key {
             self.emit(UiAction::Quit);
         }
-        let frame = egui::Frame::new().fill(self.tk.window());
-        egui::CentralPanel::default().frame(frame).show(ui, |ui| {
+        // Each screen paints its own background (part of Home may be glass).
+        egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| {
+            self.drag_strip(ui);
             match screen {
                 Screen::Onboarding => self.onboarding_ui(ui, w),
                 Screen::Home => self.home_ui(ui, w),
@@ -554,6 +565,22 @@ impl Shell {
 
     // ---- chrome ----
 
+    /// The strip the window is dragged by: the top 30 px next to our own
+    /// caption buttons, or the whole title bar zone under the system's.
+    /// It goes in before the screen so the controls drawn later win.
+    fn drag_strip(&mut self, ui: &mut Ui) {
+        let full = ui.max_rect();
+        let drag = if self.host.custom_chrome {
+            Rect::from_min_max(full.min, pos2(full.right() - 92.0, full.top() + 30.0))
+        } else {
+            Rect::from_min_max(full.min, pos2(full.right(), full.top() + 30.0))
+        };
+        let r = ui.interact(drag, egui::Id::unique("fp_drag"), Sense::click_and_drag());
+        if r.drag_started() {
+            ui.ctx().send_viewport_cmd(ViewportCommand::StartDrag);
+        }
+    }
+
     /// Minimise and close buttons, 46 x 30 each, top right (ui 1.1).
     fn caption_buttons(&mut self, ui: &mut Ui) {
         let full = ui.max_rect();
@@ -567,12 +594,6 @@ impl Shell {
             let (r, g, b) = ((c >> 16 & 0xFF) as f32, (c >> 8 & 0xFF) as f32, (c & 0xFF) as f32);
             (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255.0 > 0.6
         });
-        // Drag area: the top 30 px, minus the buttons.
-        let drag = Rect::from_min_max(full.min, pos2(full.right() - 92.0, full.top() + 30.0));
-        let r = ui.interact(drag, egui::Id::unique("fp_drag"), Sense::click_and_drag());
-        if r.drag_started() {
-            ui.ctx().send_viewport_cmd(ViewportCommand::StartDrag);
-        }
         for (i, g) in [Glyph::Minimise, Glyph::Close].into_iter().enumerate() {
             let rect = Rect::from_min_size(pos2(full.right() - 92.0 + 46.0 * i as f32, full.top()), vec2(46.0, 30.0));
             let resp = ui.interact(rect, egui::Id::unique(("fp_caption", i)), Sense::click());
@@ -615,19 +636,18 @@ impl Shell {
         let g = ui.painter().layout_no_wrap(self.toast.text().to_string(), widgets::font(12.0), Color32::WHITE);
         let size = vec2(g.size().x + 28.0, 30.0);
         let full = ui.max_rect();
-        // Clear of the decorative bank strip (34 on home, 96 on onboarding) by 12.
-        let lift = if self.screen == Some(Screen::Onboarding) { 96.0 + 12.0 } else { 34.0 + 22.0 };
-        let pos = pos2(full.center().x - size.x / 2.0, full.bottom() - lift - size.y + dy as f32);
-        let rect = Rect::from_min_size(pos, size);
-        let p = ui.painter();
-        p.rect_filled(rect.translate(vec2(0.0, 3.0)), 15.0, Color32::from_black_alpha(theme::alpha_byte(0.3 * op)));
-        if self.tk.dark {
-            p.rect_filled(rect, 15.0, Color32::from_white_alpha(theme::alpha_byte(0.2 * op)));
-            let edge = Color32::from_white_alpha(theme::alpha_byte(0.35 * op));
-            p.rect_stroke(rect, 15.0, egui::Stroke::new(1.0, edge), egui::StrokeKind::Inside);
+        // Over the page on Home (clear of the sidebar), over the footer row
+        // on onboarding.
+        let (lift, centre) = if self.screen == Some(Screen::Onboarding) {
+            (96.0 + 12.0, full.center().x)
         } else {
-            p.rect_filled(rect, 15.0, Color32::from_black_alpha(theme::alpha_byte(0.8 * op)));
-        }
+            (28.0, full.center().x + crate::home::SIDEBAR_W / 2.0)
+        };
+        let pos = pos2(centre - size.x / 2.0, full.bottom() - lift - size.y + dy as f32);
+        let rect = Rect::from_min_size(pos, size);
+        let layer = egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("fp_toast"));
+        let p = ui.ctx().layer_painter(layer);
+        widgets::pane(&p, &self.tk, rect, 15.0, op as f32);
         p.galley(rect.center() - g.size() / 2.0, g, Color32::WHITE.gamma_multiply(op as f32));
     }
 
@@ -643,14 +663,12 @@ impl Shell {
             |ui| {
                 // Dim backdrop; it only blocks input.
                 let (rect, _) = ui.allocate_exact_size(full.size(), Sense::click_and_drag());
-                ui.painter().rect_filled(rect, 0.0, Color32::from_black_alpha(theme::alpha_byte(0.55 * f64::from(t))));
+                ui.painter().rect_filled(rect, 0.0, Color32::from_black_alpha(theme::alpha_byte(0.45 * f64::from(t))));
                 let card_w = 340.0;
                 let card = Rect::from_center_size(rect.center(), vec2(card_w, 164.0));
                 let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(card.shrink2(vec2(20.0, 20.0))));
-                ui.painter().rect_filled(card.translate(vec2(0.0, 6.0)), 14.0, Color32::from_black_alpha(60));
-                ui.painter().rect_filled(card, 14.0, tk.menu().gamma_multiply(t));
-                ui.painter().rect_stroke(card, 14.0, egui::Stroke::new(1.0, tk.ink10()), egui::StrokeKind::Inside);
-                widgets::wrapped(&mut inner, &sheet.title, 16.0, tk.ink());
+                widgets::pane(ui.painter(), &tk, card, 18.0, t);
+                widgets::wrapped_bold(&mut inner, &sheet.title, 15.0, tk.ink_a(0.95));
                 inner.add_space(8.0);
                 widgets::wrapped(&mut inner, &sheet.message, 13.0, tk.ink_a(0.9));
                 inner.add_space(16.0);

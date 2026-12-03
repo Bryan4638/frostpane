@@ -188,7 +188,8 @@ fn leaving_onboarding_early_clears_the_weather() {
 fn effects_tile_click_toggles_the_weather() {
     let mut r = Rig::new(true);
     r.settle();
-    let a = r.click(150.0, 290.0);
+    // First tile of the grid, right of the sidebar.
+    let a = r.click(380.0, 180.0);
     assert!(a.contains(&UiAction::Tray(TrayAction::Toggle(EffectKind::Snow))), "{a:?}");
 }
 
@@ -197,8 +198,8 @@ fn turn_off_button_appears_with_a_weather() {
     let mut r = Rig::new(true);
     r.w.set_weather(Some(EffectKind::Rain));
     r.settle();
-    // Top right of the effects page.
-    let a = r.click(1078.0 - 24.0 - 60.0, 140.0);
+    // Top right of the effects page, in the header.
+    let a = r.click(1078.0 - 28.0 - 40.0, 45.0);
     assert!(a.contains(&UiAction::Tray(TrayAction::Off)), "{a:?}");
 }
 
@@ -326,7 +327,7 @@ fn wallpapers_tab_uses_the_decoder_and_papers() {
     assert_eq!(r.shell.papers.len(), 2);
     assert!(r.shell.papers[0].daylong);
     // First tile click picks the main picture of the first pack.
-    let a = r.click(150.0, 290.0);
+    let a = r.click(380.0, 150.0);
     assert!(a.contains(&UiAction::Wallpaper(wallpapers::WallAction::Main { pack: "winter".into() })), "{a:?}");
     // Open the time card, then draw it.
     r.shell.time_card = Some(crate::shell::TimeCard { pack: "winter", anchor: pos2(600.0, 300.0), opened: r.t - 1.0 });
@@ -346,23 +347,6 @@ fn settings_toggles_emit_actions() {
     r.shell.emit(UiAction::SetVisitor(Visitor::Yeti, false));
     let a = r.frame(vec![]);
     assert_eq!(a, vec![UiAction::SetVisitor(Visitor::Yeti, false)]);
-}
-
-#[test]
-fn ground_clock_restarts_runs_at_30fps_and_settles() {
-    let mut s = Shell::new(host());
-    s.now = 50.0;
-    assert_eq!(s.ground_clock(), (0.0, 0));
-    s.now = 50.1;
-    let (t, f) = s.ground_clock();
-    assert!((t - 0.1).abs() < 1e-9);
-    assert_eq!(f, 3);
-    // hidden for a while: restarts
-    s.now = 90.0;
-    assert_eq!(s.ground_clock(), (0.0, 0));
-    s.set_reduce_motion(true);
-    s.now = 91.0;
-    assert_eq!(s.ground_clock(), (100.0, -1));
 }
 
 #[test]
@@ -420,4 +404,26 @@ fn notices_pick_the_lines_to_show() {
     assert_eq!(n.keys(), vec![Key::NoteNoGeometry]);
     let n = Notices { partial_windows: true, ..Notices::default() };
     assert_eq!(n.keys(), vec![Key::NotePartialWindows]);
+}
+
+#[test]
+fn sidebar_picks_tabs_and_panes_and_reports_the_glass() {
+    let mut r = Rig::new(true);
+    r.settle();
+    assert_eq!(r.shell.glass_pane(), None, "no backdrop: the sidebar is painted");
+    // Rows start under the brand: tabs first, then the panes under "Settings".
+    let row = |n: f32| 22.0 + 32.0 + 20.0 + 16.0 + n * 34.0;
+    r.click(100.0, row(1.0));
+    assert_eq!(r.shell.tab(), Tab::Wallpapers);
+    // Panes: 4 tab rows, the 14 + 24 points of the group title, then the rows.
+    r.click(100.0, row(4.0) + 38.0 + 34.0);
+    assert_eq!((r.shell.tab(), r.shell.pane()), (Tab::Settings, Pane::Screens));
+    // With a host that draws the glass, the sidebar is reported and tinted.
+    r.shell.set_host(HostInfo { backdrop: true, custom_chrome: false, ..host() });
+    r.settle();
+    let g = r.shell.glass_pane().expect("sidebar glass");
+    assert_eq!((g.left(), g.top(), g.width(), g.height()), (0.0, 0.0, crate::home::SIDEBAR_W, 735.0));
+    // Hiding the window drops it.
+    r.shell.on_hide(true);
+    assert_eq!(r.shell.glass_pane(), None);
 }

@@ -37,7 +37,7 @@ pub mod tween;
 pub mod wallpapers;
 pub mod widgets;
 
-pub use cards::{CardAction, CardCtx, Cards, UpdateFail, UpdatePhase};
+pub use cards::{CardAction, CardCtx, Cards, GlassPane, UpdateFail, UpdatePhase};
 pub use shell::{Decoder, HostInfo, Notices, Shell, UiAction, UpdateLine};
 pub use tray::Tray;
 
@@ -107,12 +107,16 @@ pub fn install(ctx: &eframe::egui::Context) {
 }
 
 /// Viewport settings for the main window (ui 1.1): fixed size, no resize,
-/// no native frame when the UI draws its own caption buttons.
+/// no native frame when the UI draws its own caption buttons. Otherwise the
+/// system's window buttons sit over our content, without a title bar of
+/// their own. `backdrop`: the window is transparent where the UI leaves it
+/// to the host's glass ([`HostInfo::backdrop`]).
 pub fn viewport_builder(
     lang: Lang,
     seen_welcome: bool,
     work_height: f32,
     custom_chrome: bool,
+    backdrop: bool,
     visible: bool,
 ) -> eframe::egui::ViewportBuilder {
     let (w, h) = match model::pick_screen(seen_welcome) {
@@ -125,6 +129,10 @@ pub fn viewport_builder(
         .with_resizable(false)
         .with_maximize_button(false)
         .with_decorations(!custom_chrome)
+        .with_fullsize_content_view(!custom_chrome)
+        .with_titlebar_shown(custom_chrome)
+        .with_title_shown(custom_chrome)
+        .with_transparent(backdrop)
         .with_visible(visible)
         .with_icon(art::app_icon_data().unwrap_or_default())
 }

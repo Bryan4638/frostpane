@@ -1,5 +1,5 @@
-//! Onboarding pages (ui 3.6) on the snow-day backdrop, and the tray sketch
-//! (core-app 2.8) drawn in our own style.
+//! Onboarding pages (ui 3.6) on the window's graphite backdrop with a little
+//! snow, and the tray sketch (core-app 2.8) drawn in our own style.
 
 use crate::art;
 use crate::home::{mascot_pixmap, paint_bank, paint_snow};
@@ -15,7 +15,7 @@ use fp_core::settings::Weathers;
 use fp_text::Key;
 
 /// Snow flakes on the onboarding page.
-const FLAKES: usize = 60;
+const FLAKES: usize = 36;
 /// Footer row height.
 const FOOT_H: f32 = 44.0;
 
@@ -24,13 +24,16 @@ impl Shell {
         let tk = self.tk;
         let full = ui.max_rect();
         let ctx = ui.ctx().clone();
-        let (top, bottom) = theme::snow_day();
+        let (top, bottom) = tk.backdrop();
         art::gradient(ui.painter(), full, top, bottom);
         // Effect steps are full-bleed wallpaper cards: no page snow or bank.
         let on_card = ob::effect_of(self.step).is_some();
         if !on_card {
-            paint_snow(ui, full, FLAKES, self.now, 0.9);
-            paint_bank(ui, full, 96.0, 0.8);
+            let p = ui.painter().with_clip_rect(full);
+            crate::home::glow(&p, pos2(full.center().x, full.top() - 80.0), 520.0, theme::rgb_a(theme::ACCENT, 0.16));
+            crate::home::glow(&p, pos2(full.left() + 60.0, full.bottom() + 140.0), 460.0, theme::rgb_a(0x7D5CFF, 0.10));
+            paint_snow(ui, full, FLAKES, self.now, 0.55);
+            paint_bank(ui, full, 96.0, 0.10);
         }
         ctx.request_repaint_after(std::time::Duration::from_millis(33));
 
@@ -100,11 +103,7 @@ impl Shell {
             for i in 0..ob::DOTS {
                 let target = ob::dot_width(i, step);
                 let wd = ctx.animate_value_with_time(egui::Id::unique(("fp_dot", i)), target, 0.3);
-                let idle = if on_card {
-                    Color32::from_white_alpha(theme::alpha_byte(0.25))
-                } else {
-                    Color32::from_black_alpha(theme::alpha_byte(0.15))
-                };
+                let idle = Color32::from_white_alpha(theme::alpha_byte(if on_card { 0.25 } else { 0.18 }));
                 let color = if i == step { tk.accent() } else { idle };
                 let r = Rect::from_min_size(pos2(x, foot.top() + 18.0 - 3.0), vec2(wd, 6.0));
                 fui.painter().rect_filled(r, 3.0, color);
@@ -215,22 +214,20 @@ impl Shell {
                     let r = Rect::from_min_size(pos2(x, area.top()), vec2(150.0, 118.0));
                     let resp = ui.interact(r, egui::Id::unique(("fp_langcard", l.code())), Sense::click());
                     let on = l == current;
-                    let shadow =
-                        Color32::from_rgba_unmultiplied(77, 89, 128, theme::alpha_byte(if on { 0.18 } else { 0.08 }));
-                    ui.painter().add(
-                        egui::epaint::Shadow { offset: [0, 8], blur: 18, spread: 0, color: shadow }.as_shape(r, 20.0),
-                    );
-                    ui.painter().rect_filled(
-                        r,
-                        20.0,
-                        Color32::WHITE.gamma_multiply(if resp.is_pointer_button_down_on() { 0.6 } else { 1.0 }),
-                    );
-                    let stroke = if on {
-                        egui::Stroke::new(2.5, tk.accent())
+                    // A drop of glass; the chosen one is brighter and ringed.
+                    let fill = if resp.is_pointer_button_down_on() {
+                        0.16
+                    } else if on || resp.hovered() {
+                        0.12
                     } else {
-                        egui::Stroke::new(1.0, Color32::from_black_alpha(theme::alpha_byte(0.08)))
+                        0.07
                     };
-                    ui.painter().rect_stroke(r.shrink(stroke.width / 2.0), 20.0, stroke, egui::StrokeKind::Inside);
+                    ui.painter().rect_filled(r, 20.0, tk.ink_a(fill));
+                    widgets::bead(ui.painter(), r, 20.0, 7.0, if on { 1.0 } else { 0.75 });
+                    if on {
+                        let ring = egui::Stroke::new(2.5, tk.accent());
+                        ui.painter().rect_stroke(r.expand(3.0), 23.0, ring, egui::StrokeKind::Inside);
+                    }
                     let badge = pos2(r.center().x, r.top() + 40.0);
                     ui.painter().circle_filled(badge, 22.0, theme::rgb(art::lang_color(l)));
                     ui.painter().text(
@@ -244,8 +241,8 @@ impl Shell {
                         pos2(r.center().x, r.top() + 84.0),
                         Align2::CENTER_CENTER,
                         l.native_name(),
-                        widgets::font(17.0),
-                        Color32::from_black_alpha(theme::alpha_byte(0.85)),
+                        widgets::font(16.0),
+                        tk.ink(),
                     );
                     if on {
                         let c = pos2(r.right() - 10.0 - 11.0, r.top() + 10.0 + 11.0);
@@ -396,25 +393,9 @@ impl Shell {
                     }
                 };
                 if let Some(t) = tex {
-                    egui::Image::new((t.id(), r.size())).corner_radius(cw * 0.045).paint_at(ui, r);
+                    egui::Image::new((t.id(), r.size())).corner_radius(widgets::tile_radius(r)).paint_at(ui, r);
                 }
-                ui.painter().rect_filled(
-                    r.translate(vec2(0.0, 2.0)).expand(1.0),
-                    cw * 0.06,
-                    Color32::from_black_alpha(theme::alpha_byte(0.10)),
-                );
-                ui.painter().rect_stroke(
-                    r,
-                    cw * 0.045,
-                    egui::Stroke::new(1.0, Color32::from_black_alpha(theme::alpha_byte(0.42))),
-                    egui::StrokeKind::Outside,
-                );
-                ui.painter().rect_stroke(
-                    r,
-                    cw * 0.045,
-                    egui::Stroke::new(1.5, Color32::from_white_alpha(theme::alpha_byte(0.7))),
-                    egui::StrokeKind::Inside,
-                );
+                widgets::bead(ui.painter(), r, widgets::tile_radius(r), 4.0, 0.9);
                 ui.painter().text(
                     pos2(r.center().x, r.bottom() + 14.0),
                     Align2::CENTER_CENTER,

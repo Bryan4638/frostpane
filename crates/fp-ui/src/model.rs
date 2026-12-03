@@ -85,6 +85,9 @@ pub enum Glyph {
     Behind,
     Screens,
     SnowOnly,
+    Photo,
+    Sparkle,
+    Info,
 }
 
 /// Panes shown in the nav: Screens only with 2 or more displays.
@@ -203,9 +206,10 @@ pub fn pick_screen(seen_welcome: bool) -> Screen {
     if seen_welcome { Screen::Home } else { Screen::Onboarding }
 }
 
-/// Theme of a screen: onboarding light, Home dark.
+/// Theme of a screen: both are dark (the light tokens are kept for a
+/// light appearance).
 pub fn screen_is_dark(screen: Screen) -> bool {
-    screen == Screen::Home
+    matches!(screen, Screen::Home | Screen::Onboarding)
 }
 
 #[cfg(test)]
@@ -287,6 +291,6 @@ mod tests {
         assert_eq!(pick_screen(false), Screen::Onboarding);
         assert_eq!(pick_screen(true), Screen::Home);
         assert!(screen_is_dark(Screen::Home));
-        assert!(!screen_is_dark(Screen::Onboarding));
+        assert!(screen_is_dark(Screen::Onboarding));
     }
 }
