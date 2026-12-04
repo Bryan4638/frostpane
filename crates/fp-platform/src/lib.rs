@@ -143,6 +143,14 @@ pub trait Platform {
     fn ask_access(&self) -> bool {
         false
     }
+    /// Whether a display event that changed nothing the overlay panels
+    /// depend on (not even a work area) still rebuilds them. True by
+    /// default: on Windows and X11 the event also follows HDR, refresh-rate
+    /// and driver changes, and new panels get new GPU surfaces. macOS keeps
+    /// the panels and the snow on them.
+    fn rebuild_unchanged_displays(&self) -> bool {
+        true
+    }
     /// Local time minus UTC in seconds, daylight saving included.
     fn utc_offset_s(&self) -> i32;
     /// Milliseconds since the system booted (start-at-login check).

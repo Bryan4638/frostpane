@@ -193,6 +193,12 @@ impl Platform for Mac {
         ax::ask()
     }
 
+    /// The screen-parameters notification can come more than once for one
+    /// Dock change; a repeat with nothing changed keeps the snow.
+    fn rebuild_unchanged_displays(&self) -> bool {
+        false
+    }
+
     fn time_zone_id(&self) -> String {
         shell::time_zone()
     }

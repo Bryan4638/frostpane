@@ -444,6 +444,13 @@ fn same_panels(old: &[MonitorInfo], new: &[MonitorInfo]) -> bool {
             .all(|(a, b)| a.id == b.id && a.pixels == b.pixels && a.scale == b.scale && a.primary == b.primary)
 }
 
+/// A display event keeps the panels when only a work area changed, or when
+/// nothing changed and the platform does not rebuild for that
+/// ([`Platform::rebuild_unchanged_displays`]).
+fn keeps_panels(old: &[MonitorInfo], new: &[MonitorInfo], rebuild_unchanged: bool) -> bool {
+    same_panels(old, new) && (!rebuild_unchanged || old.iter().zip(new).any(|(a, b)| a.work != b.work))
+}
+
 /// Reads reduced motion now and builds the factory with it (once per build).
 fn motion_factory(
     platform: &dyn Platform,
@@ -793,7 +800,9 @@ impl Core {
     fn rebuild_displays(&mut self, rescaled: bool) {
         let had_none = self.monitors.is_empty();
         let monitors = self.platform.monitors();
-        let keep_panels = !rescaled && self.overlay.is_some() && same_panels(&self.monitors, &monitors);
+        let keep_panels = !rescaled
+            && self.overlay.is_some()
+            && keeps_panels(&self.monitors, &monitors, self.platform.rebuild_unchanged_displays());
         self.monitors = monitors;
         self.layout = Layout::new(self.monitors.clone());
         if !keep_panels {
@@ -2588,6 +2597,15 @@ mod tests {
         assert!(!same_panels(&old, &[MonitorInfo { scale: 1.0, ..old[0].clone() }]));
         assert!(!same_panels(&old, &[MonitorInfo { id: "b".into(), ..old[0].clone() }]));
         assert!(!same_panels(&old, &[]));
+        // Only a work area changed: every platform keeps the panels.
+        let dock_grew = [m(full, PixelRect::new(0, 50, 2880, 1600))];
+        assert!(keeps_panels(&old, &dock_grew, true) && keeps_panels(&old, &dock_grew, false));
+        // Nothing changed (HDR, refresh rate, driver): Windows/X11 rebuild,
+        // macOS keeps.
+        assert!(!keeps_panels(&old, &old, true) && keeps_panels(&old, &old, false));
+        // A frame change always rebuilds.
+        let resized = [m(PixelRect::new(0, 0, 1920, 1080), full)];
+        assert!(!keeps_panels(&old, &resized, true) && !keeps_panels(&old, &resized, false));
     }
 
     #[test]
